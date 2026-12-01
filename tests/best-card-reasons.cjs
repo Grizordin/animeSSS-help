@@ -96,6 +96,34 @@ document.addEventListener('click',handlePackCardClick,true);window.api={cancel:(
   await page.evaluate(()=>api.sync([]));check(await page.locator('.cv-best-reasons').count()===0,'clear removes captions');
   await page.evaluate(()=>{api.cfg.bestCardSettings.custom=false;api.highlight();});
   check(await page.locator('.cv-best-reasons').count()===0,'default mode unchanged');
+  const timing=await page.evaluate(`(async()=>{
+   const cfg=api.cfg, highlightBestCard=api.highlight;
+   const observedContainers=new WeakMap();let debounceTimer,packBestCardFrame=null,debounces=0;
+   const setTimeout=(_fn,delay)=>{if(delay===500)debounces++;return debounces;},clearTimeout=()=>{};
+   const addCardValue=()=>{throw Error('the debounced update must not be needed');},scheduleGlobalUiRefresh=()=>{};
+   ${['schedulePackBestCardRefresh','observeContainer','debouncedAddCardValue','initObservers'].map(extract).join('\n')}
+   cfg.modCardValue=true;cfg.modBestCard=true;cfg.bestCardSettings.custom=true;
+   const stage=document.querySelector('.packs-stage'),row=document.querySelector('.lootbox__row'),list=row.querySelector('.lootbox__list');
+   const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const caption=()=>row.querySelector('.cv-best-reason');
+   stage.dataset.packState='loading';row.removeAttribute('data-pack-id');
+   initObservers();await frames();
+   row.dataset.packId='fast-animated';stage.dataset.packState='ready';
+   list.classList.add('step1','packs-slot-reveal');
+   await frames();
+   const prepared=!!caption()&&getComputedStyle(caption()).visibility==='hidden';
+   const beforeReveal=list.getBoundingClientRect().top;
+   list.classList.remove('step1','packs-slot-reveal');
+   const revealed=!!caption()&&getComputedStyle(caption()).visibility==='visible';
+   const steady=list.getBoundingClientRect().top===beforeReveal;
+   stage.dataset.packState='loading';row.dataset.packId='fast-no-animation';await frames();
+   api.sync([]);stage.dataset.packState='ready';await frames();
+   const ready=!!caption()&&getComputedStyle(caption()).visibility==='visible';
+   return {prepared,revealed,steady,ready,debounced:debounces>0};
+  })()`);
+  check(timing.prepared,'caption is prepared during the animation without waiting for the debounce');
+  check(timing.revealed&&timing.steady,'caption appears on the reveal frame without moving the cards');
+  check(timing.ready&&timing.debounced,'the ready state refreshes the caption while the normal debounce is pending');
   check(errors.length===0,'no browser errors '+errors.join(';'));console.log('BEST_CARD_REASONS_OK '+passed);
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

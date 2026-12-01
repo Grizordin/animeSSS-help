@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AnimeSSS помощник
 // @namespace    http://tampermonkey.net/
-// @version      3.89
+// @version      3.90
 // @description  Комбайн функций для animesss.tv/com
 // @author       BETEP_B_TYMAHE
 // @match        https://animesss.tv/*
@@ -1952,6 +1952,7 @@
     .packs-stage[data-pack-state]:not([data-pack-state="ready"]) .cv-best-reasons,
     .cv-best-reasons.cv-best-reasons-picked,
     .lootbox__row.loot-lock > .cv-best-reasons,
+    .lootbox__row:has(> .lootbox__list:is(.step1,.packs-slot-reveal)) > .cv-best-reasons,
     .lootbox__row:not([data-pack-id]) > .cv-best-reasons,
     .lootbox__row[data-pack-id=""] > .cv-best-reasons { visibility:hidden;pointer-events:none; }
     @media(max-width:540px){
@@ -4017,8 +4018,17 @@
   }
 
   const observedContainers=new WeakMap();
+  let packBestCardFrame=null;
+  function schedulePackBestCardRefresh(){
+    if(packBestCardFrame!==null || !cfg.modCardValue || !cfg.modBestCard)return;
+    packBestCardFrame=requestAnimationFrame(()=>{
+      packBestCardFrame=null;
+      if(cfg.modCardValue && cfg.modBestCard)highlightBestCard();
+    });
+  }
   function observeContainer(c){
     if(!c||observedContainers.has(c))return;
+    if(c.matches('.lootbox__list'))schedulePackBestCardRefresh();
     debouncedAddCardValue();
     const mo=new MutationObserver(debouncedAddCardValue);
     mo.observe(c,{childList:true,subtree:true,attributes:true});
@@ -4043,7 +4053,16 @@
     const gMO=new MutationObserver(mutations=>{
       let need=false;
       for(const m of mutations){
-        if(m.type==='attributes'&&m.attributeName==='data-pack-id'){need=true;continue;}
+        if(m.type==='attributes'){
+          if(m.attributeName==='data-pack-id'){
+            if(m.target.matches('.lootbox__row[data-pack-id]'))schedulePackBestCardRefresh();
+            need=true;
+          }else if(m.target.matches('.packs-stage[data-pack-state="ready"]')){
+            // The site formats the card counters before publishing the ready state.
+            schedulePackBestCardRefresh();
+          }
+          continue;
+        }
         for(const node of m.addedNodes){
           if(!(node instanceof Element))continue;
           if(node.matches('.ui-dialog')||node.matches('#trade-card-modal')||node.matches('.trade__main')){
@@ -4051,13 +4070,16 @@
             else observeContainer(node);
             need=true; continue;
           }
-          ['#trade-card-modal','.trade__main','.lootbox__list'].forEach(sel=>{ const f=node.querySelector&&node.querySelector(sel); if(f){observeContainer(f);need=true;} });
+          ['#trade-card-modal','.trade__main','.lootbox__list'].forEach(sel=>{
+            const f=node.matches(sel)?node:node.querySelector(sel);
+            if(f){observeContainer(f);need=true;}
+          });
         }
       }
       if(need)debouncedAddCardValue();
       scheduleGlobalUiRefresh();
     });
-    gMO.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-pack-id']});
+    gMO.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-pack-id','data-pack-state']});
   }
 
   // ============================================================
@@ -4945,6 +4967,7 @@
     {s:'Сообщение не найдено',                                    icon:'warn',   title:'Внимание',    theme:'neon-amber'},
     {s:'Ваш голос учтён',                                         icon:'check',  title:'Голос',       theme:'emerald'   },
     {s:'Вы не можете голосовать за карту, которую сами добавили на сайт', icon:'warn', title:'Голос', theme:'neon-amber'},
+    {s:'Вы не можете лайкать свою же колоду',                     icon:'warn',   title:'Колода',      theme:'neon-amber'},
     {s:'Карта уже опубликована, вы не можете голосовать за неё',  icon:'warn',   title:'Голос',       theme:'neon-amber'},
     {s:'Вы уже голосовали за эту карточку, изменить голос или проголосовать повторно нельзя', icon:'clock', title:'Голос', theme:'rose'},
     {s:'Вы уже ставили дизлайк сегодня, его можно ставить 1 раз в сутки', icon:'clock', title:'Лимит', theme:'rose'},
@@ -5323,11 +5346,13 @@
     {s:'Не удалось получить ответ сервера. Обновите страницу и проверьте награду перед повтором.', icon:'warn', title:'Награда', theme:'neon-amber'},
     {r:/За сбор полной коллекции карточек вы получили высшую награду:\s*\d[\d\s]*\s+камней духа/i, icon:'star', title:'Коллекция', theme:'neon-green'},
     {s:'При сдаче набора произошла ошибка.',                       icon:'err',    title:'Коллекция',   theme:'rose'},
+    {s:'При получении награды произошла ошибка',                  icon:'err',    title:'Награда',     theme:'rose'},
     // ── Аниме и списки ────────────────────────────────────
     {s:'Не удалось загрузить списки. Попробуйте ещё раз.',         icon:'err',    title:'Список',      theme:'neon-amber'},
     {r:/Данно[ей] действие доступно один раз в час для каждого аниме/i, icon:'clock', title:'Аниме', theme:'neon-amber'},
     {r:/Для того чтобы оставить сво[её] мнение об аниме вы должны его посмотреть/i, icon:'warn', title:'Аниме', theme:'neon-amber'},
     {s:'Данное аниме уже есть в этом списке',                      icon:'info',   title:'Список',      theme:'neon-amber'},
+    {s:'У вас нет такого аниме в списке',                         icon:'warn',   title:'Список',      theme:'neon-amber'},
     // ── Карты, переплавка и обмен ─────────────────────────
     {r:/У вас есть \d+ карт ранга S в которых зв[её]зды не были улучшены до максимума, для улучшения новых карточек сперва закончите улучшение в старых картах/i, icon:'star', title:'Звёзды', theme:'neon-amber'},
     {s:'Для использования автоплавки выберите разблокированные карты', icon:'lock', title:'Переплавка', theme:'neon-amber'},
@@ -5335,6 +5360,7 @@
     {s:'Такой карты нет в наличии.',                               icon:'card',   title:'Карта',       theme:'neon-amber'},
     {r:/Вы использовали дневной лимит в \d+\s+плав(?:ку|ка|ки|ок) карт ранга [A-EАВСДЕ]\+?/i, icon:'clock', title:'Переплавка', theme:'rose'},
     {r:/Одна из карт,? которую вы предложили на обмен,? больше не пр[еи]надлежит вам/i, icon:'trade', title:'Обмен', theme:'rose'},
+    {r:/Обмен[ия]ть карты с пользователем могут только его друзья/i, icon:'lock', title:'Обмен', theme:'rose'},
     // ── Лабиринт и подношения ─────────────────────────────
     {s:'Выбор судьбы не найден',                                  icon:'warn',   title:'Комната',     theme:'neon-amber'},
     {s:'Активная головоломка не найдена',                          icon:'warn',   title:'Головоломка', theme:'neon-amber'},
@@ -5342,15 +5368,21 @@
     {s:'В этой комнате нельзя установить личного стража',          icon:'shield', title:'Комната',     theme:'neon-amber'},
     {s:'Активная ловушка не найдена',                              icon:'warn',   title:'Ловушка',     theme:'neon-amber'},
     {s:'У вас нет свободного экземпляра карты для подношения.',    icon:'card',   title:'Подношение',  theme:'neon-amber'},
+    {r:/Этот путь вед[её]т в тупик\.\s*Выбери другое направление/i, icon:'warn', title:'Лабиринт', theme:'neon-amber'},
+    {s:'Во время выброса Всевидящее око не работает',             icon:'clock',  title:'Лабиринт',    theme:'neon-amber'},
+    {s:'Нельзя использовать Всевидящее око: сначала пройди печать коллекционера', icon:'lock', title:'Лабиринт', theme:'neon-amber'},
     // ── Авторизация и промокоды ───────────────────────────
     {s:'Для продолжения необходимо авторизоваться.',              icon:'lock',   title:'Авторизация', theme:'rose'},
     {r:/Ввод промо-кода отключ[её]н с \d{1,2}:\d{2} до \d{1,2}:\d{2}/i, icon:'clock', title:'Промокод', theme:'neon-amber'},
+    {r:/Профиль пользователей временно закрыт на тех\.\s*обслуживание с \d{1,2}:\d{2} до \d{1,2}:\d{2}/i, icon:'clock', title:'Обслуживание', theme:'neon-amber'},
     // ── Сообщения, изображения и клуб ─────────────────────
     {r:/Личные сообщения временно недоступны\.\s*Система обновляется с \d{1,2}:\d{2} до \d{1,2}:\d{2}\.?/i, icon:'clock', title:'Сообщения', theme:'neon-amber'},
     {s:'Все ваши переписки очищены',                              icon:'check',  title:'Сообщения',   theme:'emerald'},
     {r:/Зал твоего клуба восстановил силы:\s*\+\d+\s+ход(?:а|ов)?\.?/i, icon:'bolt', title:'Клуб', theme:'neon-green'},
     {s:'Слишком много картинок/смайлов в сообщении',               icon:'warn',   title:'Сообщения',   theme:'neon-amber'},
+    {r:/^\s*Введите сообщение[.!]?\s*$/i,                         icon:'warn',   title:'Сообщения',   theme:'neon-amber'},
     {s:'Не удалось загрузить изображение в предпросмотр',         icon:'err',    title:'Изображение', theme:'rose'},
+    {s:'Оригинал: поддерживаемые форматы',                        icon:'warn',   title:'Изображение', theme:'neon-amber'},
     {s:'Не хватает очков вклада',                                  icon:'coin',   title:'Клуб',        theme:'neon-amber'},
     {
       r:/(?:с момента вашего отсутствия на сайте вам было прислано|у вас(?: сейчас)?)\s+\d+\s+(?:(?:нов(?:ое|ых)|непрочитанн(?:ое|ых))\s+)*сообщени(?:е|я|й)/i,
@@ -11329,7 +11361,7 @@
     modLabyrinthQuiz: 'Подсвечивает ответы в викторине лабиринта.',
     modLabyrinthEmission: 'Добавляет окончания выброса и таймер до начала нового выброса.',
     modLabyrinthFatigue: 'показывает статистику ходов после усталости, отката, мимика для лучшего контроля',
-    modLabyrinthClubWar: 'Подсвечивает союзные и вражеские клубы.'
+    modLabyrinthClubWar: 'Подсвечивает клубы по статусу. Блокирует выбор союзных и нейтральных клубов.'
   };
 
   const SUITE_PREMIUM_TOOLTIP_TEXT = 'Требуется Возвышение.';
@@ -20214,10 +20246,13 @@ function watchTradeLimitsSettings(){
     if(!card) return;
 
     const relation = getClubWarCardRelation(card);
-    if(relation === 'ally') {
+    if(relation === 'ally' || relation === 'neutral') {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
+    }
+
+    if(relation === 'ally') {
       showClubWarClickNotice(
         'ally',
         'warn',
@@ -20233,7 +20268,7 @@ function watchTradeLimitsSettings(){
         'neutral',
         'warn',
         'Нейтралитет',
-        'С этим клубом нейтралитет, атаковать нежелательно.',
+        'Нейтральный клуб нельзя выбрать для атаки.',
         'neon-amber'
       );
       return;
