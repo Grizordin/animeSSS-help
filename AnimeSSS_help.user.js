@@ -1952,7 +1952,6 @@
     .packs-stage[data-pack-state]:not([data-pack-state="ready"]) .cv-best-reasons,
     .cv-best-reasons.cv-best-reasons-picked,
     .lootbox__row.loot-lock > .cv-best-reasons,
-    .lootbox__row:has(> .lootbox__list:is(.step1,.packs-slot-reveal)) > .cv-best-reasons,
     .lootbox__row:not([data-pack-id]) > .cv-best-reasons,
     .lootbox__row[data-pack-id=""] > .cv-best-reasons { visibility:hidden;pointer-events:none; }
     @media(max-width:540px){
