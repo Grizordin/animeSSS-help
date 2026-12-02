@@ -12,14 +12,24 @@ function extract(name){
 }
 const funcs=['autoLootRateLimitError','readAutoLootRateLimit','checkAutoLootRateLimit','pauseAutoLootForRateLimit',
  'confirmAutoLootRateLimitRecovery','fetchData','scheduleNext','restoreTimerFromStorage','mainCardCheckLogic',
- 'saveDiagnosticLog','installStorageListener','removeStorageListener','getPanelCountdown','handleCardError'].map(extract).join('\n');
+ 'saveDiagnosticLog','installStorageListener','removeStorageListener','getPanelCountdown','handleCardError',
+ 'collectWatchSnowStone','getGmStoreKey','diagnosticSecretId','diagnosticTruncate','diagnosticSanitize',
+ 'diagnosticSanitizeBody','diagnosticParseResponse','watchRewardsActive','readWatchGundamState','isWatchGundamClickable',
+ 'finishWatchGundamAfterSnow','watchGundamAfterSnowClaim','scheduleWatchGundamProbe','refreshWatchGundamWidget',
+ 'stopWatchGundamObserver','recordWatchGundamCollection','collectWatchGundam'].map(extract).join('\n');
+const rewardPatterns=['CPT_WATCH_SNOW_RE','CPT_WATCH_GUNDAM_RE'].map(name=>{
+ const line=source.match(new RegExp('^  const '+name+' = .+;$','m'));
+ if(!line)throw Error(name);
+ return line[0];
+}).join('\n');
 let checks=0;function check(v,m){assert.ok(v,m);checks++;}
 function runtime(storage=new Map()){
- const c=vm.createContext({Response,Headers,URL,Date,storage,structuredClone});
+ const c=vm.createContext({Response,Headers,URL,URLSearchParams,AbortSignal,Date,storage,structuredClone});
  vm.runInContext(`
  let now=Date.parse('2026-10-24T12:00:00Z');const RealDate=Date;
  Date=class extends RealDate {constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}};
  const RATE_LIMIT_PAUSE_MS=60000,RATE_LIMIT_STATE_KEY='rate_Test',LAST_SUCCESSFUL_REQUEST_KEY='last';
+ const AW_GM_DB_PREFIX='test_Test_',DIAGNOSTIC_TEXT_LIMIT=30000;
  const CHECK_NEW_CARD_INTERVAL=177000,EMPTY_DB_RECHECK_MS=60000,RESUME_DELAY_MS=300;
  const STORAGE_KEY_WATCH='enabled',PAUSE_ON_LIMIT_ENABLED_KEY='pauseOnLimit',COLLECTION_PAUSED_KEY='paused',PAUSE_DATE_KEY='date',SMART_PROGRESSION_KEY='progress';
  const RETRY_NO_HASH_MS=5000,NEXT_LOOP_EXTRA_DELAY=0,NO_CARD_RETRY_DELAY_MS=15000,MAX_FAILED_ATTEMPTS_KEY='maxFailures';
@@ -27,23 +37,46 @@ function runtime(storage=new Map()){
  let rateLimitUntil=0,scriptEnabledWatch=true,checkNewCardTimeoutId=null,nextRunAt=0,isLoopRunning=false;
  let visible=true,leader=true,animeDbEmpty=false,pauseOnLimitEnabled=true,diagnosticRequestSequence=0,panelPaused=false;
  const formatMs=ms=>String(ms);
- const currentUser='Test',cfg={modAutoLootCards:true},unsafeWindow={dle_login_hash:'test-only'};
- const window={__suiteAutoLootCardsInstalled:true,addEventListener(){},removeEventListener(){}},document={hasFocus:()=>true,visibilityState:'visible'};
+ const currentUser='Test',cfg={modAutoLootCards:true},unsafeWindow={dle_login_hash:'test-only',new_hidden_game:0};
+ let watchGundamNode=null,watchGundamObserver=null,watchGundamProbe=null,watchGundamAfterSnow=null;
+ let watchGundamBusy=false,watchGundamSeenDay='',watchGundamHandledDay='',watchGundamCollectedDay='';
+ let gundamWidget=null;
+ const window={__suiteAutoLootCardsInstalled:true,innerWidth:1000,innerHeight:600,addEventListener(){},removeEventListener(){}};
+ const document={hasFocus:()=>true,visibilityState:'visible',querySelector:()=>gundamWidget};
+ const snowMessage='Вы нашли снежный камень духа и стали ближе к небесному просветлению, ваша награда 100 камней духа';
+ const gundamMessage='Гандаму было приятно пообщаться и он оставил в награду 100 камней духа';
+ function makeGundam(moving=false){
+  return {isConnected:true,moving,x:550,classList:{contains:()=>gundamWidget.moving},closest:()=>({}),
+   getBoundingClientRect:()=>({left:gundamWidget.x,right:gundamWidget.x+60,width:60,top:500,bottom:590,height:90})};
+ }
+ const getComputedStyle=()=>({visibility:'visible',pointerEvents:'auto'});
+ class MutationObserver{
+  constructor(callback){this.callback=callback;this.observed=[];}
+  observe(node,options){this.observed.push([node,options]);}
+  disconnect(){this.observed.length=0;}
+ }
  const location={href:'https://animesss.tv/labyrinth/'};
  const logs=[],requests=[],replies=[],notices=[],skippedEpisodes=[],timers=new Map(),listeners=new Map();let tid=0,lid=0,processed=0;
  const cptShow=(...args)=>notices.push(args);
+ const snowNotices=[],snowLocks=new Map();
+ const navigator={locks:{request(key,callback){
+  const pending=(snowLocks.get(key)||Promise.resolve()).then(callback,callback);
+  snowLocks.set(key,pending.catch(()=>{}));return pending;
+ }}};
  const GM_getValue=async(k,d)=>structuredClone(storage.has(k)?storage.get(k):d);
  const GM_setValue=async(k,v)=>{const old=storage.get(k);storage.set(k,structuredClone(v));for(const l of listeners.values())if(l.key===k)l.fn(k,old,v);};
  const GM_deleteValue=async k=>storage.delete(k);
  const GM_addValueChangeListener=(key,fn)=>{listeners.set(++lid,{key,fn});return lid;},GM_removeValueChangeListener=id=>listeners.delete(id);
  const setTimeout=(fn,ms)=>{timers.set(++tid,{fn,ms});return tid;},clearTimeout=id=>timers.delete(id);
+ function fireTimer(id){const timer=timers.get(id);if(timer){timers.delete(id);timer.fn();}}
  const suiteTelemetryLog=(module,event,data,level)=>logs.push({module,event,data:data.data,level});
- const diagnosticSanitizeHeaders=()=>({}),diagnosticSanitizeBody=()=>null,diagnosticSanitize=v=>v,diagnosticParseResponse=v=>v;
+ const diagnosticSanitizeHeaders=()=>({});
  const getMoscowTimeString=()=>'',readTabLock=()=>null,suiteGetAuthPause=()=>false,suiteIsAuthenticationError=()=>false;
- const log=()=>{},warn=()=>{},error=()=>{},updateButtonState=()=>{},renderPanelLiveState=()=>{},safePush=()=>{};
+ const log=()=>{},warn=()=>{},error=()=>{},updateButtonState=()=>{},renderPanelLiveState=()=>{};
+ const safePush=(...args)=>snowNotices.push(args);
  const stopMainCardCheckLogic=()=>{nextRunAt=0;isLoopRunning=false;};
  const isTabVisible=()=>visible,isThisTabLeader=()=>leader,tryAcquireTabLock=()=>leader,claimTabLock=()=>leader,isLockStale=()=>false;
- const refreshAnimeDbEmptyState=async()=>false,clearAnimeDbEmptyState=async()=>{},getMskDateKey=()=> '2026-10-24';
+ const refreshAnimeDbEmptyState=async()=>false,clearAnimeDbEmptyState=async()=>{},getMskDateKey=()=>new Date(now+10800000).toISOString().slice(0,10);
  const updateCardCounter=async()=>{},setDailyProgress=async()=>{},getMsUntilMskMidnight=()=>3600000;
  const state={index:0,ep_offset:2,failed_attempts:1,cards_collected:3};
  const pool=[{anime_id:1,min_ep:1,s:1,t_id:1,t_title:'T'}];
@@ -51,8 +84,8 @@ function runtime(storage=new Map()){
  const isCurrentServerDayConfirmed=async()=>false,confirmCurrentServerDay=async()=>{},ensureDailyKodikWarmup=async()=>{};
  const processCardReward=async()=>{processed++;},saveRequestLog=async()=>{};
  const saveSkippedEpisode=async data=>skippedEpisodes.push(data);
- const fetch=async(url,opts)=>{requests.push({url,body:opts?.body,at:now});const reply=replies.shift();if(!reply)throw Error('unexpected network');if(reply instanceof Error)throw reply;return reply;};
- `+funcs,c);
+ const fetch=async(url,opts)=>{requests.push({url,method:opts?.method,body:opts?.body,at:now});const reply=replies.shift();if(!reply)throw Error('unexpected network');if(reply instanceof Error)throw reply;return reply;};
+ `+rewardPatterns+'\n'+funcs,c);
  return {c,run:s=>vm.runInContext(s,c),storage};
 }
 async function main(){
@@ -130,6 +163,82 @@ async function main(){
  mixed.run("pool[0].episode_translations=[{t_id:'20',t_title:'Другой перевод',episodes:[3]}]; replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({cards:[{id:1}]})))");
  await mixed.run('mainCardCheckLogic()');
  check(mixed.run("requests.length===3 && requests.every(r=>r.body?.includes('kodik_data[translation][id]=20') && r.body.includes('kodik_data[episode]=3'))"),'watch requests use the voice that actually has the target episode');
+ const snow=runtime();
+ snow.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({cards:{id:1},snow_stone_gift:' test-snow '})),new Response(JSON.stringify({status:'ok'})));");
+ await snow.run('mainCardCheckLogic()');
+ await snow.run('Promise.all([...snowLocks.values()])');
+ check(snow.run('processed')===1,'snow activation does not replace ordinary card processing');
+ check(snow.run("requests.length===4 && requests[3].url==='/index.php?controller=ajax&mod=find_snow_diamond' && requests[3].method==='POST' && requests[3].body.get('code')==='test-snow' && requests[3].body.get('user_hash')==='test-only'"),'automatically activate the returned code through the existing redemption endpoint');
+ check(snow.run("snowNotices.length===1 && snowNotices[0][0]==='success'"),'confirmed activation shows success');
+ check(snow.run("logs.some(e=>e.event==='snow_stone_collected') && !JSON.stringify(logs).includes('test-snow')"),'confirmed activation logged without exposing gift code');
+
+ const reloadSnow=runtime(snow.storage);
+ await reloadSnow.run("Promise.all([collectWatchSnowStone('test-snow','test-only'), collectWatchSnowStone(' Нет ','test-only'), collectWatchSnowStone(null,'test-only')])");
+ check(reloadSnow.run('requests.length')===0,'reload and empty or placeholder rewards make no additional claim');
+ reloadSnow.run("replies.push(new Response(JSON.stringify({status:'no'})))");
+ await reloadSnow.run("Promise.all([collectWatchSnowStone('another-snow','test-only'),collectWatchSnowStone('another-snow','test-only')])");
+ check(reloadSnow.run('requests.length===1 && snowNotices.length===0'),'duplicate callbacks make one request and rejection has no success notice');
+
+ const stoneOnly=runtime();
+ stoneOnly.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({reason:'no',snow_stone_gift:12345})),new Response(JSON.stringify({status:'ok'})));");
+ await stoneOnly.run('mainCardCheckLogic()');
+ await stoneOnly.run('Promise.all([...snowLocks.values()])');
+ check(stoneOnly.run("processed===0 && requests.length===4 && requests[3].body.get('code')==='12345'"),'numeric gift code can be redeemed when no card is present');
+ check(stoneOnly.run('snowNotices.length===1 && skippedEpisodes.length===1'),'snow claim leaves the no-card response handling in place');
+
+ const limitedSnow=runtime();
+ limitedSnow.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({cards:{id:1},snow_stone_gift:'limited-snow'})),new Response('limited',{status:429}));");
+ await limitedSnow.run('mainCardCheckLogic()');
+ await limitedSnow.run('Promise.all([...snowLocks.values()])');
+ check(limitedSnow.run('processed===1 && rateLimitUntil-now===60000'),'snow claim 429 preserves card and uses the existing cooldown');
+ limitedSnow.run("now+=60000;replies.push(new Response(JSON.stringify({status:'ok'})));");
+ await limitedSnow.run("collectWatchSnowStone('limited-snow','test-only')");
+ check(limitedSnow.run("requests.length===5 && snowNotices.length===1"),'explicit throttling permits another attempt if the site repeats the code');
+
+ const followup=runtime();
+ followup.run("replies.push(new Response(JSON.stringify({status:'ok',text:snowMessage})));");
+ await followup.run("collectWatchSnowStone('first-winter-code','test-only',true)");
+ check(followup.run("logs.some(e=>e.event==='snow_stone_found' && e.data.hasCard) && snowNotices[0][1]===snowMessage"),'snow occurrence and confirmed reward are recorded');
+ followup.run('fireTimer(watchGundamProbe);fireTimer(watchGundamAfterSnow.timer);');
+ check(followup.run("logs.some(e=>e.event==='gundam_after_snow'&&!e.data.visible&&e.data.reason==='window_elapsed')"),'absence after a snow claim is recorded once');
+ followup.run("replies.push(new Response(JSON.stringify({status:'ok',text:snowMessage})),new Response(JSON.stringify({status:'ok',result:gundamMessage})));");
+ await followup.run("collectWatchSnowStone('second-winter-code','test-only',true)");
+ followup.run('gundamWidget=makeGundam();refreshWatchGundamWidget();fireTimer(watchGundamProbe);');
+ check(followup.run("requests.length===2 && watchGundamObserver.observed.every(o=>o[1].attributeFilter.join() === 'class')"),'two different stones are collected and hidden Gundam is ignored');
+ followup.run('gundamWidget.moving=true;gundamWidget.x=1010;watchGundamObserver.callback();fireTimer(watchGundamProbe);');
+ check(followup.run('requests.length===2 && watchGundamProbe!==null'),'moving Gundam waits until entering the viewport');
+ followup.run('gundamWidget.x=550;fireTimer(watchGundamProbe);');
+ await followup.run('Promise.all([...snowLocks.values()])');
+ check(followup.run("requests.length===3 && requests[2].url==='/index.php?controller=ajax&mod=new_hidden_game' && requests[2].body.toString()==='user_hash=test-only'"),'Gundam posts only once after becoming clickable');
+ check(followup.run("logs.some(e=>e.event==='gundam_after_snow'&&e.data.visible&&!e.data.visibleAtSnowClaim) && logs.some(e=>e.event==='gundam_collected'&&e.data.source==='auto') && snowNotices[2][1]===gundamMessage"),'post-snow appearance, confirmation and exact notice are recorded');
+ followup.run('watchGundamObserver.callback();fireTimer(watchGundamProbe);');
+ await followup.run('Promise.all([...snowLocks.values()])');
+ check(followup.run('requests.length')===3,'animation cycles cannot repeat today’s Gundam claim');
+
+ const nextTab=runtime(followup.storage);
+ nextTab.run('gundamWidget=makeGundam(true);refreshWatchGundamWidget();fireTimer(watchGundamProbe);');
+ await nextTab.run('Promise.all([...snowLocks.values()])');
+ check(nextTab.run('requests.length===0 && watchGundamCollectedDay===getMskDateKey()'),'another tab reads today’s confirmed reward from storage');
+ nextTab.run("now+=86400000;replies.push(new Response(JSON.stringify({status:'ok',result:gundamMessage})));watchGundamObserver.callback();fireTimer(watchGundamProbe);");
+ await nextTab.run('Promise.all([...snowLocks.values()])');
+ check(nextTab.run('requests.length')===1,'a new day can collect its own Gundam reward');
+
+ const alreadyGreeted=runtime();
+ await alreadyGreeted.run("recordWatchGundamCollection(getMskDateKey(),'site')");
+ alreadyGreeted.run('gundamWidget=makeGundam(true);refreshWatchGundamWidget();fireTimer(watchGundamProbe);');
+ check(alreadyGreeted.run('requests.length')===0,'manual greeting also reserves the daily reward');
+ const disabledGundam=runtime();
+ disabledGundam.run('gundamWidget=makeGundam(true);unsafeWindow.new_hidden_game=1;refreshWatchGundamWidget();fireTimer(watchGundamProbe);');
+ check(disabledGundam.run('requests.length')===0,'an already-used site state never sends a greeting');
+ disabledGundam.run('unsafeWindow.new_hidden_game=0;visible=false;scheduleWatchGundamProbe();');
+ check(disabledGundam.run('requests.length===0 && watchGundamProbe===null'),'hidden tabs do not schedule a greeting');
+
+ const uncertainGundam=runtime();
+ uncertainGundam.run("replies.push(new Error('connection interrupted'));gundamWidget=makeGundam(true);refreshWatchGundamWidget();fireTimer(watchGundamProbe);");
+ await uncertainGundam.run('Promise.all([...snowLocks.values()])');
+ uncertainGundam.run('watchGundamObserver.callback();fireTimer(watchGundamProbe);');
+ check(uncertainGundam.run("requests.length===1 && logs.some(e=>e.event==='gundam_collect_failed')"),'an uncertain greeting is logged and never resent that day');
+
  console.log(JSON.stringify({result:'AUTOLOOT_RATE_LIMIT_OK',checks}));
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
