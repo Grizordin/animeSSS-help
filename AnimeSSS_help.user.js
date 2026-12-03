@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AnimeSSS помощник
 // @namespace    http://tampermonkey.net/
-// @version      3.91
+// @version      3.92
 // @description  Комбайн функций для animesss.tv/com
 // @author       BETEP_B_TYMAHE
 // @match        https://animesss.tv/*
@@ -17424,19 +17424,46 @@ function watchTradeLimitsSettings(){
             saveDiagnosticLog('gundam_after_snow', {
                 giftRef: watch.giftRef, visible, visibleAtSnowClaim: watch.visibleAtSnowClaim, reason,
                 elapsedMs: Date.now() - watch.startedAt, widgetPresent: !!watchGundamNode?.isConnected,
-                gameState: readWatchGundamState()
+                gameState: readWatchGundamState(), animation: watch.animation
             });
         }
 
-        function watchGundamAfterSnowClaim(giftRef) {
+        async function watchGundamAfterSnowClaim(giftRef) {
             finishWatchGundamAfterSnow(false, 'next_snow_stone');
             if (!watchRewardsActive()) return;
             refreshWatchGundamWidget();
-            watchGundamAfterSnow = {
+            const watch = {
                 giftRef, startedAt: Date.now(), visibleAtSnowClaim: isWatchGundamClickable(watchGundamNode),
+                animation: 'not_started',
                 timer: setTimeout(() => finishWatchGundamAfterSnow(false, 'window_elapsed'), 30000)
             };
+            watchGundamAfterSnow = watch;
             scheduleWatchGundamProbe();
+
+            if (watchGundamNode?.isConnected) {
+                watch.animation = 'already_present';
+                return;
+            }
+            if (readWatchGundamState() === 1 || watchGundamHandledDay === getMskDateKey()) {
+                finishWatchGundamAfterSnow(false, 'already_handled');
+                return;
+            }
+
+            // The site's snow click handler starts the animation after the reward is confirmed.
+            const page = unsafeWindow || window;
+            if (typeof page.startSnowGift !== 'function') {
+                watch.animation = 'unavailable';
+                return;
+            }
+            watch.animation = 'starting';
+            try {
+                await page.startSnowGift();
+            } catch {
+                watch.animation = 'failed';
+                return;
+            }
+            watch.animation = 'started';
+            if (watchRewardsActive()) refreshWatchGundamWidget();
         }
 
         function scheduleWatchGundamProbe(retries = 4, delay = 0) {
@@ -17604,7 +17631,7 @@ function watchTradeLimitsSettings(){
                 if (data?.status === 'ok') {
                     const giftRef = diagnosticSecretId(code);
                     saveDiagnosticLog('snow_stone_collected', { giftRef });
-                    watchGundamAfterSnowClaim(giftRef);
+                    void watchGundamAfterSnowClaim(giftRef);
                     safePush('success', CPT_WATCH_SNOW_RE.test(data.text || '') ? data.text : 'Снежный камень активирован.');
                 } else {
                     saveDiagnosticLog('snow_stone_collect_failed', { giftRef: diagnosticSecretId(code), reason: 'server_rejected' });

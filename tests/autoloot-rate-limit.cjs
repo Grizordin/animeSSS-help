@@ -173,11 +173,13 @@ async function main(){
  check(snow.run("logs.some(e=>e.event==='snow_stone_collected') && !JSON.stringify(logs).includes('test-snow')"),'confirmed activation logged without exposing gift code');
 
  const reloadSnow=runtime(snow.storage);
+ reloadSnow.run('let animationStarts=0; unsafeWindow.startSnowGift=()=>{animationStarts++;};');
  await reloadSnow.run("Promise.all([collectWatchSnowStone('test-snow','test-only'), collectWatchSnowStone(' Нет ','test-only'), collectWatchSnowStone(null,'test-only')])");
  check(reloadSnow.run('requests.length')===0,'reload and empty or placeholder rewards make no additional claim');
  reloadSnow.run("replies.push(new Response(JSON.stringify({status:'no'})))");
  await reloadSnow.run("Promise.all([collectWatchSnowStone('another-snow','test-only'),collectWatchSnowStone('another-snow','test-only')])");
  check(reloadSnow.run('requests.length===1 && snowNotices.length===0'),'duplicate callbacks make one request and rejection has no success notice');
+ check(reloadSnow.run('animationStarts===0'),'duplicate and rejected codes cannot start the site animation');
 
  const stoneOnly=runtime();
  stoneOnly.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({reason:'no',snow_stone_gift:12345})),new Response(JSON.stringify({status:'ok'})));");
@@ -200,20 +202,30 @@ async function main(){
  await followup.run("collectWatchSnowStone('first-winter-code','test-only',true)");
  check(followup.run("logs.some(e=>e.event==='snow_stone_found' && e.data.hasCard) && snowNotices[0][1]===snowMessage"),'snow occurrence and confirmed reward are recorded');
  followup.run('fireTimer(watchGundamProbe);fireTimer(watchGundamAfterSnow.timer);');
- check(followup.run("logs.some(e=>e.event==='gundam_after_snow'&&!e.data.visible&&e.data.reason==='window_elapsed')"),'absence after a snow claim is recorded once');
+ check(followup.run("logs.some(e=>e.event==='gundam_after_snow'&&!e.data.visible&&e.data.reason==='window_elapsed'&&e.data.animation==='unavailable')"),'absence and missing site starter are recorded once');
+ followup.run('let finishSiteAnimation; unsafeWindow.startSnowGift=function(){ if(this!==unsafeWindow) throw Error("wrong page window"); return new Promise(resolve=>{ finishSiteAnimation=()=>{ gundamWidget=makeGundam(); resolve(); }; }); };');
  followup.run("replies.push(new Response(JSON.stringify({status:'ok',text:snowMessage})),new Response(JSON.stringify({status:'ok',result:gundamMessage})));");
  await followup.run("collectWatchSnowStone('second-winter-code','test-only',true)");
- followup.run('gundamWidget=makeGundam();refreshWatchGundamWidget();fireTimer(watchGundamProbe);');
+ check(followup.run("typeof finishSiteAnimation==='function' && watchGundamAfterSnow.animation==='starting' && snowNotices.length===2"),'snow success starts the site animation without waiting to report the stone');
+ followup.run('finishSiteAnimation();');
+ await followup.run('Promise.resolve()');
+ followup.run('fireTimer(watchGundamProbe);');
  check(followup.run("requests.length===2 && watchGundamObserver.observed.every(o=>o[1].attributeFilter.join() === 'class')"),'two different stones are collected and hidden Gundam is ignored');
  followup.run('gundamWidget.moving=true;gundamWidget.x=1010;watchGundamObserver.callback();fireTimer(watchGundamProbe);');
  check(followup.run('requests.length===2 && watchGundamProbe!==null'),'moving Gundam waits until entering the viewport');
  followup.run('gundamWidget.x=550;fireTimer(watchGundamProbe);');
  await followup.run('Promise.all([...snowLocks.values()])');
  check(followup.run("requests.length===3 && requests[2].url==='/index.php?controller=ajax&mod=new_hidden_game' && requests[2].body.toString()==='user_hash=test-only'"),'Gundam posts only once after becoming clickable');
- check(followup.run("logs.some(e=>e.event==='gundam_after_snow'&&e.data.visible&&!e.data.visibleAtSnowClaim) && logs.some(e=>e.event==='gundam_collected'&&e.data.source==='auto') && snowNotices[2][1]===gundamMessage"),'post-snow appearance, confirmation and exact notice are recorded');
+ check(followup.run("logs.some(e=>e.event==='gundam_after_snow'&&e.data.visible&&!e.data.visibleAtSnowClaim&&e.data.animation==='started') && logs.some(e=>e.event==='gundam_collected'&&e.data.source==='auto') && snowNotices[2][1]===gundamMessage"),'post-snow appearance, confirmation and exact notice are recorded');
  followup.run('watchGundamObserver.callback();fireTimer(watchGundamProbe);');
  await followup.run('Promise.all([...snowLocks.values()])');
  check(followup.run('requests.length')===3,'animation cycles cannot repeat today’s Gundam claim');
+
+ const unavailableAnimation=runtime();
+ unavailableAnimation.run("unsafeWindow.startSnowGift=()=>Promise.reject(Error('stylesheet failed')); replies.push(new Response(JSON.stringify({status:'ok',text:snowMessage})));");
+ await unavailableAnimation.run("collectWatchSnowStone('snow-with-animation-error','test-only')");
+ unavailableAnimation.run('fireTimer(watchGundamAfterSnow.timer);');
+ check(unavailableAnimation.run("snowNotices[0][1]===snowMessage && logs.some(e=>e.event==='gundam_after_snow' && e.data.animation==='failed')"),'animation load failure leaves the snow reward confirmed and is recorded separately');
 
  const nextTab=runtime(followup.storage);
  nextTab.run('gundamWidget=makeGundam(true);refreshWatchGundamWidget();fireTimer(watchGundamProbe);');
