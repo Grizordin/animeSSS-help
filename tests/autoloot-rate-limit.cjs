@@ -15,6 +15,7 @@ const funcs=['autoLootRateLimitError','readAutoLootRateLimit','checkAutoLootRate
  'saveDiagnosticLog','installStorageListener','removeStorageListener','getPanelCountdown','handleCardError',
  'collectWatchSnowStone','getGmStoreKey','diagnosticSecretId','diagnosticTruncate','diagnosticSanitize',
  'diagnosticSanitizeBody','diagnosticParseResponse','watchRewardsActive','readWatchGundamState','isWatchGundamClickable',
+ 'showWatchGundamTabPanel','openWatchGundamTab','runWatchGundamTab',
  'finishWatchGundamAfterSnow','watchGundamAfterSnowClaim','scheduleWatchGundamProbe','refreshWatchGundamWidget',
  'stopWatchGundamObserver','recordWatchGundamCollection','collectWatchGundam'].map(extract).join('\n');
 const rewardPatterns=['CPT_WATCH_SNOW_RE','CPT_WATCH_GUNDAM_RE'].map(name=>{
@@ -23,8 +24,8 @@ const rewardPatterns=['CPT_WATCH_SNOW_RE','CPT_WATCH_GUNDAM_RE'].map(name=>{
  return line[0];
 }).join('\n');
 let checks=0;function check(v,m){assert.ok(v,m);checks++;}
-function runtime(storage=new Map()){
- const c=vm.createContext({Response,Headers,URL,URLSearchParams,AbortSignal,Date,storage,structuredClone});
+function runtime(storage=new Map(),storagePeers=new Set(),domain='animesss.tv'){
+ const c=vm.createContext({Response,Headers,URL,URLSearchParams,AbortSignal,Date,storage,storagePeers,domain,structuredClone,crypto:require('node:crypto').webcrypto});
  vm.runInContext(`
  let now=Date.parse('2026-10-24T12:00:00Z');const RealDate=Date;
  Date=class extends RealDate {constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}};
@@ -33,6 +34,7 @@ function runtime(storage=new Map()){
  const CHECK_NEW_CARD_INTERVAL=177000,EMPTY_DB_RECHECK_MS=60000,RESUME_DELAY_MS=300;
  const STORAGE_KEY_WATCH='enabled',PAUSE_ON_LIMIT_ENABLED_KEY='pauseOnLimit',COLLECTION_PAUSED_KEY='paused',PAUSE_DATE_KEY='date',SMART_PROGRESSION_KEY='progress';
  const RETRY_NO_HASH_MS=5000,NEXT_LOOP_EXTRA_DELAY=0,NO_CARD_RETRY_DELAY_MS=15000,MAX_FAILED_ATTEMPTS_KEY='maxFailures';
+ const GUNDAM_TAB_PATH='/aniserials/video/action/2919-pokemon.html',GUNDAM_TAB_TTL_MS=90000;
  const TAB_LOCK_KEY='lock',TAB_ID='tab',ANIME_DB_KEY='db';let storageListenerId=null,storageHandler=null,rateLimitStorageListenerId=null;
  let rateLimitUntil=0,scriptEnabledWatch=true,checkNewCardTimeoutId=null,nextRunAt=0,isLoopRunning=false;
  let visible=true,leader=true,animeDbEmpty=false,pauseOnLimitEnabled=true,diagnosticRequestSequence=0,panelPaused=false;
@@ -40,9 +42,13 @@ function runtime(storage=new Map()){
  const currentUser='Test',cfg={modAutoLootCards:true},unsafeWindow={dle_login_hash:'test-only',new_hidden_game:0};
  let watchGundamNode=null,watchGundamObserver=null,watchGundamProbe=null,watchGundamAfterSnow=null;
  let watchGundamBusy=false,watchGundamSeenDay='',watchGundamHandledDay='',watchGundamCollectedDay='';
+ let resolveWatchGundamTab=null;
  let gundamWidget=null;
  const window={__suiteAutoLootCardsInstalled:true,innerWidth:1000,innerHeight:600,addEventListener(){},removeEventListener(){}};
- const document={hasFocus:()=>true,visibilityState:'visible',querySelector:()=>gundamWidget};
+ const body={children:[],append(...nodes){this.children.push(...nodes);}};
+ const document={hasFocus:()=>true,visibilityState:'visible',querySelector:()=>gundamWidget,body,
+  createElement(tag){return {tag,style:{},children:[],attributes:{},setAttribute(k,v){this.attributes[k]=v;},
+   append(...nodes){this.children.push(...nodes);}};}};
  const snowMessage='Вы нашли снежный камень духа и стали ближе к небесному просветлению, ваша награда 100 камней духа';
  const gundamMessage='Гандаму было приятно пообщаться и он оставил в награду 100 камней духа';
  function makeGundam(moving=false){
@@ -55,7 +61,7 @@ function runtime(storage=new Map()){
   observe(node,options){this.observed.push([node,options]);}
   disconnect(){this.observed.length=0;}
  }
- const location={href:'https://animesss.tv/labyrinth/'};
+ const location=new URL('https://'+domain+'/labyrinth/');
  const logs=[],requests=[],replies=[],notices=[],skippedEpisodes=[],timers=new Map(),listeners=new Map();let tid=0,lid=0,processed=0;
  const cptShow=(...args)=>notices.push(args);
  const snowNotices=[],snowLocks=new Map();
@@ -64,7 +70,8 @@ function runtime(storage=new Map()){
   snowLocks.set(key,pending.catch(()=>{}));return pending;
  }}};
  const GM_getValue=async(k,d)=>structuredClone(storage.has(k)?storage.get(k):d);
- const GM_setValue=async(k,v)=>{const old=storage.get(k);storage.set(k,structuredClone(v));for(const l of listeners.values())if(l.key===k)l.fn(k,old,v);};
+ storagePeers.add(listeners);
+ const GM_setValue=async(k,v)=>{const old=storage.get(k);storage.set(k,structuredClone(v));for(const peer of storagePeers)for(const l of peer.values())if(l.key===k)l.fn(k,old,v);};
  const GM_deleteValue=async k=>storage.delete(k);
  const GM_addValueChangeListener=(key,fn)=>{listeners.set(++lid,{key,fn});return lid;},GM_removeValueChangeListener=id=>listeners.delete(id);
  const setTimeout=(fn,ms)=>{timers.set(++tid,{fn,ms});return tid;},clearTimeout=id=>timers.delete(id);
@@ -72,6 +79,7 @@ function runtime(storage=new Map()){
  const suiteTelemetryLog=(module,event,data,level)=>logs.push({module,event,data:data.data,level});
  const diagnosticSanitizeHeaders=()=>({});
  const getMoscowTimeString=()=>'',readTabLock=()=>null,suiteGetAuthPause=()=>false,suiteIsAuthenticationError=()=>false;
+ const startTabLockHeartbeat=()=>{},stopTabLockHeartbeat=()=>{},removeTabLockIfMine=()=>{},suiteTelemetryPersistPending=async()=>{};
  const log=()=>{},warn=()=>{},error=()=>{},updateButtonState=()=>{},renderPanelLiveState=()=>{};
  const safePush=(...args)=>snowNotices.push(args);
  const stopMainCardCheckLogic=()=>{nextRunAt=0;isLoopRunning=false;};
@@ -250,6 +258,55 @@ async function main(){
  await uncertainGundam.run('Promise.all([...snowLocks.values()])');
  uncertainGundam.run('watchGundamObserver.callback();fireTimer(watchGundamProbe);');
  check(uncertainGundam.run("requests.length===1 && logs.some(e=>e.event==='gundam_collect_failed')"),'an uncertain greeting is logged and never resent that day');
+
+ for(const domain of ['animesss.tv','animesss.com']){
+  const shared=new Map(),peers=new Set();
+  const original=runtime(shared,peers,domain),pokemon=runtime(shared,peers,domain);
+  original.run('const tabs=[]; globalThis.GM_openInTab=(url,options)=>{const tab={url,options,closed:false,close(){this.closed=true;this.onclose();}};tabs.push(tab);return tab;};');
+  await original.run("collectWatchSnowStone('transferred-snow','test-only',true)");
+  await original.run("collectWatchSnowStone('transferred-snow','test-only',true)");
+  const url=original.run('new URL(tabs[0].url)');
+  check(url.host===domain && url.pathname==='/aniserials/video/action/2919-pokemon.html','use the Pokémon watch page on the active domain');
+  check(!url.href.includes('transferred-snow') && original.run('tabs.length===1 && tabs[0].options.active && tabs[0].options.setParent && requests.length===0'),'handoff opens one foreground child tab without redeeming or exposing the code');
+  pokemon.run("unsafeWindow.startSnowGift=async()=>{gundamWidget=makeGundam();}; replies.push(new Response(JSON.stringify({status:'ok',text:snowMessage})),new Response(JSON.stringify({status:'ok',result:gundamMessage})));");
+  const tabRun=pokemon.run('runWatchGundamTab('+JSON.stringify(url.hash.slice('#aw-gundam='.length))+')');
+  await new Promise(resolve=>setImmediate(resolve));
+  check(pokemon.run("body.children[0].style.position==='fixed' && body.children[0].children[1].textContent.includes('примерно 30 секунд')"),'child tab shows a large centered waiting window');
+  check(pokemon.run("requests.length===1 && requests[0].body.get('code')==='transferred-snow' && watchGundamObserver!==null"),'child claims the snow and launches animation before any greeting');
+  pokemon.run('gundamWidget.moving=true;watchGundamObserver.callback();fireTimer(watchGundamProbe);');
+  await tabRun;
+  await new Promise(resolve=>setImmediate(resolve));
+  check(original.run('tabs[0].closed && requests.length===0 && snowNotices[0][1]===gundamMessage'),'confirmation closes only the child tab and reports the reward on the original page');
+  check(pokemon.run("requests.length===2 && logs.some(e=>e.event==='gundam_tab_result' && e.data.status==='collected')"),'child sends one greeting after the widget becomes clickable');
+  original.run("replies.push(new Response(JSON.stringify({status:'ok'})));");
+  await original.run("collectWatchSnowStone('later-snow','test-only')");
+  check(original.run('tabs.length===1 && requests.length===1'),'later snow still collects after the daily Gundam reward without opening a tab');
+ }
+
+ const sharedTabStorage=new Map(),tabPeers=new Set();
+ const outdatedPage=runtime(sharedTabStorage,tabPeers),usedPokemon=runtime(sharedTabStorage,tabPeers);
+ outdatedPage.run('const tabs=[]; globalThis.GM_openInTab=url=>{const tab={url,closed:false,close(){this.closed=true;this.onclose();}};tabs.push(tab);return tab;};');
+ await outdatedPage.run("collectWatchSnowStone('snow-after-manual-greeting','test-only')");
+ const usedId=outdatedPage.run("new URL(tabs[0].url).hash.slice('#aw-gundam='.length)");
+ usedPokemon.run("unsafeWindow.new_hidden_game=1;unsafeWindow.startSnowGift=()=>{throw Error('already received');};replies.push(new Response(JSON.stringify({status:'ok'})));");
+ await usedPokemon.run('runWatchGundamTab('+JSON.stringify(usedId)+')');
+ await new Promise(resolve=>setImmediate(resolve));
+ check(outdatedPage.run('tabs[0].closed && requests.length===0') && usedPokemon.run('requests.length===1'),'server already-claimed state closes the temporary tab after redeeming only the snow');
+ outdatedPage.run("replies.push(new Response(JSON.stringify({status:'ok'})));");
+ await outdatedPage.run("collectWatchSnowStone('new-snow-after-manual-greeting','test-only')");
+ check(outdatedPage.run('tabs.length===1 && requests.length===1'),'server day confirmation survives on the original page with a stale game flag');
+
+ const blockedTab=runtime();
+ blockedTab.run("globalThis.GM_openInTab=()=>null; replies.push(new Response(JSON.stringify({status:'ok'})));");
+ await blockedTab.run("collectWatchSnowStone('fallback-snow','test-only')");
+ check(blockedTab.run("requests.length===1 && logs.some(e=>e.event==='gundam_tab_finished' && e.data.status==='tab_unavailable')"),'failed tab launch falls back to collecting the snow in the original tab');
+
+ const closedTab=runtime();
+ closedTab.run("const tab={closed:false}; globalThis.GM_openInTab=()=>tab; replies.push(new Response(JSON.stringify({status:'ok'})));");
+ await closedTab.run("collectWatchSnowStone('closed-tab-snow','test-only')");
+ closedTab.run('tab.closed=true;tab.onclose();');
+ await new Promise(resolve=>setImmediate(resolve));
+ check(closedTab.run("requests.length===1 && requests[0].body.get('code')==='closed-tab-snow'"),'closing the temporary tab before any redemption falls back once');
 
  console.log(JSON.stringify({result:'AUTOLOOT_RATE_LIMIT_OK',checks}));
 }
