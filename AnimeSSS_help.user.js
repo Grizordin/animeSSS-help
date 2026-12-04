@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AnimeSSS помощник
 // @namespace    http://tampermonkey.net/
-// @version      3.93
+// @version      3.94
 // @description  Комбайн функций для animesss.tv/com
 // @author       BETEP_B_TYMAHE
 // @match        https://animesss.tv/*
@@ -17,7 +17,6 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
 // @grant        GM_addStyle
-// @grant        GM_openInTab
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @grant        GM_info
@@ -1624,7 +1623,7 @@
           report('chat_stone', 'chat_stone_interceptors_overwritten', { fetchHookPresent, xhrHookPresent, evidence:'marker_not_reachable', unknownWrapperPossible:true });
         }
       }
-      if(autoWatchHealthy && !window.__suiteAutoLootGundamTab){
+      if(autoWatchHealthy && !window.__suiteAutoLootGundamTrip){
         const panel = document.getElementById('aw-active-tab-panel');
         if(!panel) report('autowatch', 'autowatch_panel_missing');
         const fetchHookPresent = suiteFunctionChainHas(window.fetch, '__awVisibleTabHook');
@@ -15654,8 +15653,9 @@ function watchTradeLimitsSettings(){
         const TAB_LOCK_KEY = 'aw_active_visible_tab_lock_v2';
         const TAB_LOCK_HEARTBEAT_MS = 2000;
         const TAB_LOCK_STALE_MS = 5000;
-        const GUNDAM_TAB_PATH = '/aniserials/video/action/2919-pokemon.html';
-        const GUNDAM_TAB_TTL_MS = 90000;
+        const GUNDAM_PAGE_PATH = '/aniserials/video/action/2919-pokemon.html';
+        const GUNDAM_TRIP_STORAGE = 'aw_gundam_trip_v1';
+        const GUNDAM_TRIP_TIMEOUT_MS = 5 * 60 * 1000;
 
         const MANUAL_USERNAME = '';
 
@@ -15702,7 +15702,7 @@ function watchTradeLimitsSettings(){
         let panelStyleElement = null;
         let watchGundamNode = null, watchGundamObserver = null, watchGundamProbe = null, watchGundamAfterSnow = null;
         let watchGundamBusy = false, watchGundamSeenDay = '', watchGundamHandledDay = '', watchGundamCollectedDay = '';
-        let resolveWatchGundamTab = null;
+        let resolveWatchGundamTrip = null, watchGundamTripDeadline = 0;
 
         const currentUser = getCurrentUser();
         const RATE_LIMIT_STATE_KEY = `aw_active_tab_rate_limit_v1_${currentUser || 'guest'}`;
@@ -17404,12 +17404,13 @@ function watchTradeLimitsSettings(){
 
         function watchRewardsActive() {
             return cfg.modAutoLootCards && window.__suiteAutoLootCardsInstalled
-                && scriptEnabledWatch && isTabVisible() && isThisTabLeader() && !suiteGetAuthPause('autowatch');
+                && scriptEnabledWatch && isTabVisible() && isThisTabLeader() && !suiteGetAuthPause('autowatch')
+                && (!watchGundamTripDeadline || Date.now() < watchGundamTripDeadline);
         }
 
-        function showWatchGundamTabPanel() {
+        function showWatchGundamWaitingPanel() {
             const panel = document.createElement('section');
-            panel.id = 'aw-gundam-tab-panel';
+            panel.id = 'aw-gundam-waiting-panel';
             panel.setAttribute('role', 'status');
             Object.assign(panel.style, {
                 position: 'fixed', zIndex: '2147483647', top: '50%', left: '50%',
@@ -17424,84 +17425,117 @@ function watchTradeLimitsSettings(){
             heading.textContent = 'Получение Гандама';
             const message = document.createElement('div');
             message.style.marginTop = '12px';
-            message.textContent = 'Здесь помощник активирует снежок и заберёт награду Гандама. Подождите примерно 30 секунд.';
+            message.textContent = 'Здесь помощник активирует снежок и попробует получить Гандама. После сбора или через 5 минут вы вернётесь на предыдущую страницу.';
             panel.append(heading, message);
             document.body.append(panel);
-            return message;
         }
 
-        async function openWatchGundamTab(code, userHash, hasCard) {
+        function getWatchGundamTripId() {
+            try { return sessionStorage.getItem(GUNDAM_TRIP_STORAGE); } catch { return null; }
+        }
+
+        async function startWatchGundamTrip(code, hasCard) {
             const page = unsafeWindow || window;
-            if (typeof GM_openInTab !== 'function' || typeof GM_addValueChangeListener !== 'function'
-                || typeof page.startSnowGift === 'function' || location.pathname === GUNDAM_TAB_PATH
+            if (window.top !== window || typeof page.startSnowGift === 'function' || location.pathname === GUNDAM_PAGE_PATH
                 || readWatchGundamState() === 1 || watchGundamHandledDay === getMskDateKey()) return false;
 
-            const key = getGmStoreKey('gundam_tab_v1_' + location.host);
+            const key = GUNDAM_TRIP_STORAGE + '_' + location.host;
             const id = crypto.randomUUID();
-            let tab, listener, timer, finished = false;
-            const finish = async ({ status, message }, redeemLocally) => {
-                if (finished) return;
-                finished = true;
-                clearTimeout(timer);
-                if (listener !== undefined) GM_removeValueChangeListener(listener);
-                const latest = await GM_getValue(key, null);
-                if (latest?.id === id) await GM_deleteValue(key);
-                if (tab && !tab.closed) tab.close();
-                saveDiagnosticLog('gundam_tab_finished', { giftRef: diagnosticSecretId(code), status });
-                if (message) safePush('success', message);
-                if (redeemLocally && status !== 'collected') {
-                    await collectWatchSnowStone(code, userHash, hasCard, false);
-                }
-            };
-            const complete = (result, redeemLocally) => {
-                void finish(result, redeemLocally).catch(() => {
-                    if (tab && !tab.closed) tab.close();
-                });
-            };
             try {
                 const pending = await GM_getValue(key, null);
-                if (pending?.expiresAt > Date.now()) return pending.code === code;
+                if (pending?.expiresAt > Date.now() && !pending.result) return pending.code === code;
                 const daily = await GM_getValue(getGmStoreKey('gundam_daily_v1'), null);
                 if (daily?.day === getMskDateKey() || !watchRewardsActive()) return false;
-                await GM_setValue(key, { id, code, hasCard, expiresAt: Date.now() + GUNDAM_TAB_TTL_MS });
-                listener = GM_addValueChangeListener(key, (_key, _old, value) => {
-                    if (value?.id === id && value.result) complete(value.result, true);
+
+                await GM_setValue(key, {
+                    id, code, hasCard, account: currentUser, returnUrl: location.href,
+                    resumeAt: nextRunAt, expiresAt: Date.now() + GUNDAM_TRIP_TIMEOUT_MS
                 });
-                const url = new URL(GUNDAM_TAB_PATH, location.origin);
-                url.hash = 'aw-gundam=' + id;
-                tab = GM_openInTab(url.href, { active: true, insert: true, setParent: true });
-                if (!tab || tab.closed) throw new Error('Gundam tab did not open');
-                tab.onclose = () => complete({ status: 'tab_closed' }, true);
-                timer = setTimeout(() => complete({ status: 'tab_timeout' }, true), GUNDAM_TAB_TTL_MS);
-                saveDiagnosticLog('gundam_tab_opened', { giftRef: diagnosticSecretId(code) });
+                sessionStorage.setItem(GUNDAM_TRIP_STORAGE, id);
+                saveDiagnosticLog('gundam_trip_started', { giftRef: diagnosticSecretId(code) });
+                await suiteTelemetryPersistPending();
+                location.replace(GUNDAM_PAGE_PATH);
                 return true;
             } catch {
-                await finish({ status: 'tab_unavailable' }, false).catch(() => {});
+                if (getWatchGundamTripId() === id) sessionStorage.removeItem(GUNDAM_TRIP_STORAGE);
+                const pending = await GM_getValue(key, null);
+                if (pending?.id === id) await GM_deleteValue(key);
+                saveDiagnosticLog('gundam_trip_failed', { giftRef: diagnosticSecretId(code), reason: 'navigation_failed' });
                 return false;
             }
         }
 
-        async function runWatchGundamTab(id) {
-            const key = getGmStoreKey('gundam_tab_v1_' + location.host);
-            const ticket = await GM_getValue(key, null);
-            if (ticket?.id !== id || ticket.result || ticket.expiresAt <= Date.now()) return;
-            const message = showWatchGundamTabPanel();
-            let result = { status: 'tab_not_ready' }, timer;
-            try {
+        async function waitForWatchGundamTrip(deadline) {
+            let reason = 'trip_expired';
+            while (Date.now() < deadline) {
+                if (!scriptEnabledWatch || !cfg.modAutoLootCards) return { reason: 'autoloot_disabled' };
+                if (suiteGetAuthPause('autowatch')) return { reason: 'authorization_paused' };
+
                 const page = unsafeWindow || window;
-                const userHash = page.dle_login_hash;
-                if (!scriptEnabledWatch || !isTabVisible() || !userHash || suiteGetAuthPause('autowatch')
-                    || typeof page.startSnowGift !== 'function' || ticket.expiresAt - Date.now() < 62000
-                    || !claimTabLock(true)) return;
+                const userHash = page.dle_login_hash || window.dle_login_hash;
+                if (!isTabVisible()) reason = 'tab_hidden';
+                else if (!userHash) reason = 'login_not_ready';
+                else if (typeof page.startSnowGift !== 'function') reason = 'animation_not_ready';
+                else if (!claimTabLock(true)) reason = 'tab_lock_unavailable';
+                else return { userHash };
+
+                const remaining = deadline - Date.now();
+                if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(500, remaining)));
+            }
+            return { reason };
+        }
+
+        async function returnFromWatchGundamTrip(trip, result) {
+            const target = new URL(trip.returnUrl, location.origin);
+            if (target.origin !== location.origin || target.username || target.password || target.pathname === GUNDAM_PAGE_PATH) return;
+            const key = GUNDAM_TRIP_STORAGE + '_' + location.host;
+            const latest = await GM_getValue(key, null);
+            if (latest?.id === trip.id) await GM_setValue(key, { ...trip, result });
+            saveDiagnosticLog('gundam_trip_returned', {
+                giftRef: diagnosticSecretId(trip.code), status: result.status, reason: result.reason
+            });
+            await suiteTelemetryPersistPending();
+            location.replace(target.href);
+        }
+
+        async function runWatchGundamTrip(trip) {
+            if (trip.result) {
+                await returnFromWatchGundamTrip(trip, trip.result);
+                return;
+            }
+            showWatchGundamWaitingPanel();
+            watchGundamTripDeadline = trip.expiresAt;
+            let result = { status: 'reward_timeout' }, timer;
+            try {
+                if (!currentUser || trip.account !== currentUser) {
+                    result = { status: 'trip_not_ready', reason: 'account_changed' };
+                    return;
+                }
+                const readiness = await waitForWatchGundamTrip(trip.expiresAt - (trip.snowCollected ? 0 : 15000));
+                if (!readiness.userHash) {
+                    result = { status: 'trip_not_ready', reason: readiness.reason };
+                    return;
+                }
 
                 startTabLockHeartbeat();
                 window.addEventListener('pagehide', removeTabLockIfMine, { once: true });
-                const completion = new Promise(resolve => { resolveWatchGundamTab = resolve; });
-                const collected = await collectWatchSnowStone(ticket.code, userHash, ticket.hasCard, false);
-                if (!collected) {
-                    result = { status: 'snow_unconfirmed' };
-                    return;
+                const completion = new Promise(resolve => { resolveWatchGundamTrip = resolve; });
+                timer = setTimeout(() => resolveWatchGundamTrip?.({ status: 'reward_timeout' }), Math.max(0, trip.expiresAt - Date.now()));
+                if (!trip.snowCollected) {
+                    const collected = await collectWatchSnowStone(trip.code, readiness.userHash, trip.hasCard, {
+                        allowGundamTrip: false,
+                        async onCollected() {
+                            trip.snowCollected = true;
+                            const key = GUNDAM_TRIP_STORAGE + '_' + location.host;
+                            await GM_setValue(key, trip);
+                        }
+                    });
+                    if (!collected) {
+                        result = { status: 'snow_unconfirmed' };
+                        return;
+                    }
                 }
+
                 const day = getMskDateKey();
                 const dailyKey = getGmStoreKey('gundam_daily_v1');
                 const daily = await GM_getValue(dailyKey, null);
@@ -17510,25 +17544,36 @@ function watchTradeLimitsSettings(){
                     result = { status: 'already_collected' };
                     return;
                 }
-                timer = setTimeout(() => resolveWatchGundamTab?.({ status: 'reward_timeout' }), 46000);
+                const animationReadiness = await waitForWatchGundamTrip(trip.expiresAt);
+                if (!animationReadiness.userHash) {
+                    result = { status: 'reward_timeout', reason: animationReadiness.reason };
+                    return;
+                }
+                void watchGundamAfterSnowClaim(diagnosticSecretId(trip.code));
                 result = await completion;
             } finally {
                 clearTimeout(timer);
-                resolveWatchGundamTab = null;
+                resolveWatchGundamTrip = null;
                 stopTabLockHeartbeat();
                 stopWatchGundamObserver();
-                finishWatchGundamAfterSnow(false, 'gundam_tab_finished');
+                finishWatchGundamAfterSnow(false, 'gundam_trip_finished');
                 removeTabLockIfMine();
-                message.textContent = result.status === 'collected' || result.status === 'already_collected'
-                    ? 'Награда получена. Вкладку можно закрыть.'
-                    : 'Получение Гандама не подтверждено. Вкладку можно закрыть.';
-                saveDiagnosticLog('gundam_tab_result', { giftRef: diagnosticSecretId(ticket.code), status: result.status });
-                await suiteTelemetryPersistPending();
-                const latest = await GM_getValue(key, null);
-                if (latest?.id === id && latest.expiresAt > Date.now()) {
-                    await GM_setValue(key, { id, expiresAt: latest.expiresAt, result });
-                }
+                await returnFromWatchGundamTrip(trip, result);
             }
+        }
+
+        async function resumeWatchAfterGundamTrip(trip) {
+            const key = GUNDAM_TRIP_STORAGE + '_' + location.host;
+            sessionStorage.removeItem(GUNDAM_TRIP_STORAGE);
+            const latest = await GM_getValue(key, null);
+            if (latest?.id === trip.id) await GM_deleteValue(key);
+            if (!currentUser || trip.account !== currentUser) return 0;
+            if (trip.result?.message) safePush('success', trip.result.message);
+            const userHash = unsafeWindow?.dle_login_hash || window.dle_login_hash;
+            if (!trip.snowCollected && userHash) {
+                await collectWatchSnowStone(trip.code, userHash, trip.hasCard, { allowGundamTrip: false });
+            }
+            return Number(trip.resumeAt) || 0;
         }
 
         function readWatchGundamState() {
@@ -17554,9 +17599,6 @@ function watchTradeLimitsSettings(){
                 elapsedMs: Date.now() - watch.startedAt, widgetPresent: !!watchGundamNode?.isConnected,
                 gameState: readWatchGundamState(), animation: watch.animation
             });
-            if (reason === 'window_elapsed' && !watchGundamBusy) {
-                resolveWatchGundamTab?.({ status: 'animation_timeout' });
-            }
         }
 
         async function watchGundamAfterSnowClaim(giftRef) {
@@ -17707,12 +17749,12 @@ function watchTradeLimitsSettings(){
 
                 if (data?.status !== 'ok') {
                     saveDiagnosticLog('gundam_collect_failed', { day, reason: 'server_rejected' });
-                    resolveWatchGundamTab?.({ status: 'server_rejected' });
+                    resolveWatchGundamTrip?.({ status: 'server_rejected' });
                     return;
                 }
                 await recordWatchGundamCollection(day, 'auto');
                 const message = CPT_WATCH_GUNDAM_RE.test(data.result || '') ? data.result : 'Гандам оставил награду.';
-                if (resolveWatchGundamTab) resolveWatchGundamTab({ status: 'collected', message });
+                if (resolveWatchGundamTrip) resolveWatchGundamTrip({ status: 'collected', message });
                 else safePush('success', message);
             };
 
@@ -17722,13 +17764,13 @@ function watchTradeLimitsSettings(){
             } catch (error) {
                 const reason = error?.code === 'AW_RATE_LIMIT' ? 'rate_limit' : 'request_failed';
                 saveDiagnosticLog('gundam_collect_failed', { reason });
-                resolveWatchGundamTab?.({ status: reason });
+                resolveWatchGundamTrip?.({ status: reason });
             } finally {
                 watchGundamBusy = false;
             }
         }
 
-        async function collectWatchSnowStone(rawCode, userHash, hasCard = false, allowGundamTab = true) {
+        async function collectWatchSnowStone(rawCode, userHash, hasCard = false, { allowGundamTrip = true, onCollected } = {}) {
             const isNumericCode = Number.isSafeInteger(rawCode) && rawCode > 0;
             if (typeof rawCode !== 'string' && !isNumericCode) return;
             const code = String(rawCode).trim();
@@ -17742,7 +17784,7 @@ function watchTradeLimitsSettings(){
                 if (attemptedCodes.includes(code)) return;
 
                 await checkAutoLootRateLimit();
-                if (allowGundamTab && await openWatchGundamTab(code, userHash, hasCard)) return;
+                if (allowGundamTrip && await startWatchGundamTrip(code, hasCard)) return;
                 saveDiagnosticLog('snow_stone_found', { giftRef: diagnosticSecretId(code), hasCard });
                 // Record the attempt before sending: a lost response may still mean the code was spent.
                 await GM_setValue(attemptsKey, [...attemptedCodes.slice(-99), code]);
@@ -17768,7 +17810,8 @@ function watchTradeLimitsSettings(){
                 if (data?.status === 'ok') {
                     const giftRef = diagnosticSecretId(code);
                     saveDiagnosticLog('snow_stone_collected', { giftRef });
-                    void watchGundamAfterSnowClaim(giftRef);
+                    if (onCollected) await onCollected();
+                    else void watchGundamAfterSnowClaim(giftRef);
                     safePush('success', CPT_WATCH_SNOW_RE.test(data.text || '') ? data.text : 'Снежный камень активирован.');
                     return true;
                 } else {
@@ -17947,6 +17990,7 @@ function watchTradeLimitsSettings(){
                 return;
             }
             isLoopRunning = true;
+            let pendingSnow;
 
             try {
                 if (!isTabVisible()) {
@@ -18118,8 +18162,8 @@ function watchTradeLimitsSettings(){
                     headers,
                     body: rawBody
                 }, 'json');
+                pendingSnow = [data?.snow_stone_gift, userHash, !!data?.cards];
                 await confirmAutoLootRateLimitRecovery(data);
-                void collectWatchSnowStone(data?.snow_stone_gift, userHash, !!data?.cards);
 
                 if (data.cards) {
                     if (!serverDayConfirmed) {
@@ -18265,6 +18309,7 @@ function watchTradeLimitsSettings(){
             } finally {
                 isLoopRunning = false;
                 updateButtonState();
+                if (pendingSnow) void collectWatchSnowStone(...pendingSnow);
             }
         }
 
@@ -19823,20 +19868,32 @@ function watchTradeLimitsSettings(){
         // INIT
         // =========================================================
         async function init() {
+            let gundamResumeAt = 0;
+            const gundamTripId = window.top === window ? getWatchGundamTripId() : null;
+            if (gundamTripId) {
+                const trip = await GM_getValue(GUNDAM_TRIP_STORAGE + '_' + location.host, null);
+                if (trip?.id === gundamTripId) {
+                    scriptEnabledWatch = await GM_getValue(STORAGE_KEY_WATCH, true);
+                    if (location.pathname === GUNDAM_PAGE_PATH) {
+                        window.__suiteAutoLootGundamTrip = true;
+                        await runWatchGundamTrip(trip).catch(() => {
+                            saveDiagnosticLog('gundam_trip_failed', { reason: 'trip_initialization' });
+                        });
+                        return;
+                    }
+                    if (!trip.result && location.href !== trip.returnUrl) {
+                        await returnFromWatchGundamTrip(trip, { status: 'trip_not_ready', reason: 'unexpected_page' });
+                        return;
+                    }
+                    gundamResumeAt = await resumeWatchAfterGundamTrip(trip);
+                } else {
+                    sessionStorage.removeItem(GUNDAM_TRIP_STORAGE);
+                }
+            }
+
             if (!currentUser) {
                 log('Пользователь не найден, скрипт остановлен.');
                 saveDiagnosticLog('module_init_stopped', { reason: 'current_user_not_found' });
-                return;
-            }
-
-            const gundamTabId = location.pathname === GUNDAM_TAB_PATH
-                ? /^#aw-gundam=([0-9a-f-]{36})$/i.exec(location.hash)?.[1] : null;
-            if (gundamTabId) {
-                window.__suiteAutoLootGundamTab = true;
-                scriptEnabledWatch = await GM_getValue(STORAGE_KEY_WATCH, true);
-                await runWatchGundamTab(gundamTabId).catch(() => {
-                    saveDiagnosticLog('gundam_tab_failed', { reason: 'tab_initialization' });
-                });
                 return;
             }
 
@@ -19893,7 +19950,9 @@ function watchTradeLimitsSettings(){
                 }
                 // Восстанавливаем таймер из прошлого запроса — не сбрасываем при перезагрузке
                 const restored = await restoreTimerFromStorage();
-                if (!restored) {
+                if (gundamResumeAt > Math.max(Date.now(), nextRunAt)) {
+                    scheduleNext(gundamResumeAt - Date.now());
+                } else if (!restored) {
                     scheduleNext(START_DELAY_MS);
                 }
             } else {
@@ -19905,7 +19964,7 @@ function watchTradeLimitsSettings(){
 
         window.__suiteAutoLootCardsCleanup = async () => {
             cleanupOfferingProfileCheck();
-            resolveWatchGundamTab?.({ status: 'module_disabled' });
+            resolveWatchGundamTrip?.({ status: 'module_disabled' });
             stopWatchGundamObserver();
             finishWatchGundamAfterSnow(false, 'module_disabled');
             saveDiagnosticLog('module_cleanup_requested', {
