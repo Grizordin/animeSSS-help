@@ -89,6 +89,47 @@ let checks=0;const ok=(v,m)=>{assert.ok(v,m);checks++;};
    return {base,transformed,stale,resized,folded,unfolded,clickThrough:background?.id!=='suite-labyrinth-overlays'};
   });
   for(const [name,value] of Object.entries(regression))ok(value,'header anchored: '+name);
+  await page.evaluate(()=>{
+   const viewport=document.getElementById('labyrinthMapViewport');
+   const bar=document.querySelector('.v2-mapbar');
+   const locationBadge=document.createElement('div');
+   locationBadge.className='atlas-location';
+   locationBadge.textContent='Западная комната 6077';
+   bar.prepend(locationBadge);
+   viewport.append(bar);
+   const style=document.createElement('style');
+   style.id='atlas-fixture-layout';
+   style.textContent='#labyrinthMapViewport > .v2-mapbar{position:absolute;inset:0;height:auto;pointer-events:none}.atlas-location{position:absolute;top:10px;left:10px;width:148px;padding:6px;box-sizing:border-box}';
+   document.head.append(style);
+  });
+  for(const width of [1280,390,320]){
+   await page.setViewportSize({width,height:900});
+   const result=await page.evaluate(()=>{
+    const header=document.getElementById('lm-arena-bar'),viewport=document.getElementById('labyrinthMapViewport');
+    const timer=document.getElementById('suite-emission-timer'),fatigue=document.getElementById(ROOT_ID);
+    const badge=document.querySelector('.atlas-location').getBoundingClientRect();
+    const map=viewport.getBoundingClientRect();
+    suitePositionLabyrinthFatigueCounter();
+    const a=timer.getBoundingClientRect(),b=fatigue.getBoundingClientRect();
+    const fits=[a,b].every(panel=>panel.top>=header.getBoundingClientRect().bottom+11 && panel.bottom<=map.bottom
+      && (panel.left>=badge.right || panel.top>=badge.bottom));
+    header.hidden=true;header.style.display='none';
+    suitePositionLabyrinthFatigueCounter();
+    const withoutHeader=[timer,fatigue].every(panel=>panel.getBoundingClientRect().bottom<=map.bottom);
+    header.hidden=false;header.style.display='';
+    return {fits,withoutHeader};
+   });
+   ok(result.fits,'Atlas panels stay near the top and clear the location badge at '+width);
+   ok(result.withoutHeader,'Atlas layout works with native map and no extra header at '+width);
+  }
+  await page.evaluate(()=>{
+   const viewport=document.getElementById('labyrinthMapViewport');
+   const bar=viewport.querySelector('.v2-mapbar');
+   bar.querySelector('.atlas-location').remove();
+   viewport.before(bar);
+   document.getElementById('atlas-fixture-layout').remove();
+  });
+  await page.setViewportSize({width:1280,height:900});
   const toggles=await page.evaluate(()=>{
    cfg.modLabyrinthEmission=false;cleanupLabyrinthEmission();suitePositionLabyrinthFatigueCounter();
    const solo=runtime.box.style.right==='12px'&&!document.getElementById('suite-emission-timer');
