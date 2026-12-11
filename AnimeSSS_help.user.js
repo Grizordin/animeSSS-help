@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AnimeSSS помощник
 // @namespace    http://tampermonkey.net/
-// @version      3.94
+// @version      3.95
 // @description  Комбайн функций для animesss.tv/com
 // @author       BETEP_B_TYMAHE
 // @match        https://animesss.tv/*
@@ -22013,8 +22013,8 @@ function watchTradeLimitsSettings(){
     if(!layer) return;
     const arenaRect = arena.getBoundingClientRect();
     const scaleY = arena.offsetHeight ? arenaRect.height/arena.offsetHeight : 1;
-    // Anchor to the bottom of the visible header, never to moving map content.
-    const headerBottom = [...arena.querySelectorAll('.v2-mapbar, #lm-arena-bar')]
+    // Atlas uses a viewport-sized .v2-mapbar inside the map; only arena-level bars are headers.
+    const headerBottom = [...arena.querySelectorAll(':scope > .v2-mapbar, :scope > #lm-arena-bar')]
       .map(el=>el.getBoundingClientRect()).filter(rect=>rect.height>0 && rect.width>0)
       .reduce((bottom,rect)=>Math.max(bottom,rect.bottom),arenaRect.top);
     const top = `${Math.max(0,(headerBottom-arenaRect.top)/(scaleY||1)-arena.clientTop)}px`;
@@ -22034,11 +22034,12 @@ function watchTradeLimitsSettings(){
         f.top=24+e.height;
       }
     }
-    // On narrow maps the site's own red emission banner occupies the same corner height.
+    // Allow space for the Atlas location badge or the legacy emission banner on narrow maps.
     const panels=plans.filter(p=>p.visible);
-    const banner=arena.querySelector('.labyrinth-emission.is-active .labyrinth-emission__banner');
-    if(banner){
-      const rect=banner.getBoundingClientRect();
+    const mapLabel=arena.querySelector(':scope > #labyrinthMapViewport > .v2-mapbar > .atlas-location')
+      || arena.querySelector('.labyrinth-emission.is-active .labyrinth-emission__banner');
+    if(mapLabel && getComputedStyle(mapLabel).visibility === 'visible'){
+      const rect=mapLabel.getBoundingClientRect();
       const scaleX=arena.offsetWidth ? arenaRect.width/arena.offsetWidth : 1;
       const originY=arenaRect.top+(arena.clientTop+parseFloat(top))*scaleY;
       const originRight=arenaRect.left+(arena.clientLeft+layer.clientWidth)*scaleX;
