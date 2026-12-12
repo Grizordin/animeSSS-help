@@ -128,6 +128,76 @@ const history=[
    check(result.requests.length===2&&result.requests.filter(r=>r.method==='POST').length===1,'one snapshot and one claim, no repeat '+type);
    check(result.logs.some(r=>r[1]==='reward_parse_incomplete')===(quantity===null),'only unknown amount warns '+type);
   }
-  await page.close();console.log(JSON.stringify({result:'GACHA_HISTORY_OK',passed}));
+  await page.close();
+  // Fresh documents share only the userscript's persisted values. Exercise real startup and the retry timer.
+  const previous={dateKey:'2026-12-10',status:'looted',step:319,rewardType:'Card_a',quantity:3};
+  const stored=(daily=previous,rows=[previous])=>({
+   [prefix+'daily_state']:JSON.stringify(daily),[prefix+'reward_history']:JSON.stringify(rows)
+  });
+  async function reopen(values,time,step,claimed,available,runRetry=false){
+   const tab=await browser.newPage();
+   try{
+    await tab.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<body></body>'}));
+    await tab.goto('https://fixture.invalid/labyrinth/');
+    await tab.evaluate(({values,time,step,claimed,available})=>{
+     const Clock=Date;
+     window.now=Clock.parse(time);window.Date=class extends Clock{
+      constructor(...a){super(...(a.length?a:[window.now]));}static now(){return window.now;}
+     };
+     window.store=values;window.logs=[];window.requests=[];
+     window.GM_getValue=(key,d)=>store[key]??d;
+     window.GM_setValue=(key,value)=>store[key]=value;
+     window.setInterval=(fn,delay)=>{if(delay===60000)window.retry=fn;return 1;};
+     window.cfg={modGachaAutoloot:true};
+     window.suiteTelemetryLog=(...args)=>logs.push(args);
+     window.suiteGetAuthPause=()=>null;
+     window.suiteGetUserHash=()=> 'placeholder';
+     window.suiteDocumentIsGuest=window.suiteIsAuthenticationError=window.suiteIsUserHashError=()=>false;
+     window.getPageWindow=()=>window;window.DLEPush={success(){}};
+     window.fetch=async(url,options)=>{
+      const method=options?.method||'GET';requests.push(method);
+      if(method==='POST')return new Response(JSON.stringify({status:'ok',step,reward_type:'Coins',amount:190}));
+      const marker=claimed?'<i class="fal fa-check-circle"></i>':'';
+      const item='<div class="club__rewards-item '+(available?'is-available':'is-wait')+'" data-step="'+step+'" data-need="'+(step===319?3796000:3802000)+'">'+
+       '<div class="club__rewards-item-image--'+(step===319?'Card_a':'Coins')+'"></div><div class="club__rewards-item-exp">'+marker+'</div></div>';
+      return new Response('<div class="club__block"><div class="club__title">Бесконечная гача наград</div><div class="club__rewards" data-enlightenment="'+(step===319?3798540:3802000)+'">'+item+'</div></div>');
+     };
+    },{values,time,step,claimed,available});
+    await tab.evaluate('('+init+')()');
+    await tab.waitForFunction(()=>!window.__suiteGachaAutolootState.isRunning);
+    if(runRetry)await tab.evaluate(async()=>{now+=60000;await window.retry();});
+    return await tab.evaluate(prefix=>({
+     store,requests,logs,daily:JSON.parse(store[prefix+'daily_state']),history:JSON.parse(store[prefix+'reward_history']),
+     retrying:!!window.__suiteGachaAutolootState.retryTimer
+    }),prefix);
+   }finally{await tab.close();}
+  }
+  const waiting=await reopen(stored(),'2026-12-11T18:06:15Z',319,true,true,true);
+  check(waiting.daily.status==='waiting'&&waiting.daily.previousStep===319&&waiting.retrying,'yesterday checkmark keeps the new cycle open');
+  check(waiting.requests.join()==='GET,GET'&&waiting.history.length===1,'60s retry without POST or false receipt');
+  check(waiting.logs.filter(x=>x[1]==='waiting_for_new_step').length===1,'duplicate waiting snapshots do not repeat the diagnostic');
+  const again=await reopen(waiting.store,'2026-12-11T18:08:16Z',319,true,false);
+  check(again.daily.status==='waiting'&&again.retrying&&again.requests.join()==='GET','stale step is remembered after all tabs close');
+  const next=await reopen(again.store,'2026-12-12T05:52:00Z',320,false,true);
+  check(next.requests.join()==='GET,POST'&&next.daily.step===320&&next.daily.status==='looted','new step is claimed on reopening after midnight');
+  check(next.history.length===2&&next.history[0].dateKey==='2026-12-11'&&next.history[0].step===320,'one receipt per Moscow cycle');
+  const done=await reopen(next.store,'2026-12-12T06:00:00Z',320,false,true);
+  check(!done.requests.length&&!done.retrying,'no duplicate requests after reopening completed cycle');
+  const legacy={dateKey:'2026-12-11',status:'looted_external',detectedOnPage:true,step:319};
+  const restored=await reopen(stored(legacy,[{dateKey:legacy.dateKey,status:'no_information'},previous]),'2026-12-11T18:08:00Z',319,true,false);
+  check(restored.daily.status==='waiting'&&restored.daily.previousStep===319,'upgrade recovers the prior step from receipts despite the old false completion');
+  const recovered=await reopen(restored.store,'2026-12-11T18:10:00Z',320,false,true);
+  check(recovered.requests.join()==='GET,POST'&&recovered.history.length===2&&recovered.history[0].status==='looted','real receipt replaces the unconfirmed history entry');
+  const external=await reopen(stored(),'2026-12-11T18:12:00Z',320,true,false);
+  check(external.daily.status==='looted_external'&&external.history[0].step===320&&external.requests.join()==='GET','new step collected elsewhere is respected');
+  const externalAgain=await reopen(external.store,'2026-12-11T18:15:00Z',320,true,false);
+  check(!externalAgain.requests.length,'verified external collection stays terminal');
+  const untouched=await reopen(stored({...legacy,status:'skipped'}),'2026-12-11T18:12:00Z',320,false,true);
+  check(!untouched.requests.length,'intentional skip stays terminal');
+  const unknown=await reopen(stored({},[]),'2026-12-11T18:06:10Z',319,true,true);
+  check(unknown.daily.reason==='ambiguous_checkmark'&&unknown.retrying&&!unknown.history.length,'fresh install treats contradictory flags as inconclusive');
+  const missed=await reopen(stored({dateKey:'2026-12-09',step:318,status:'looted'},[]),'2026-12-11T18:06:10Z',319,true,true);
+  check(missed.daily.status==='waiting'&&missed.requests.join()==='GET','stale available checkmark is not conclusive after a missed day');
+  console.log(JSON.stringify({result:'GACHA_HISTORY_OK',passed}));
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -23,7 +23,7 @@ const names = ['suiteIsAuthenticationError', 'suiteDocumentIsGuest', 'suiteAuthP
   'suiteGetAuthPause', 'suitePauseForAuthentication', 'suiteFunctionChainHas',
   'parseNumber', 'parseLastNumber', 'getCurrentExp', 'getGachaBlock', 'getRewardType',
   'getFirstReward', 'isGachaItemClaimed', 'isRewardAlreadyCollected', 'getSnapshotDocument',
-  'getGachaResultText', 'isSuccessfulGachaResponse', 'postGachaRewardOnce', 'runDailyCheck',
+  'getGachaResultText', 'isSuccessfulGachaResponse', 'postGachaRewardOnce', 'getPreviousGachaStep', 'runDailyCheck',
   'fetchData', 'scheduleNext', 'getPanelCountdown', 'getRewardCycleInfo', 'getMsUntilNextMoscowCheck',
   'getEnlightenmentTotal', 'suiteRunLightweightHealthCheck'];
 const functions = names.map(extract).join('\n');
@@ -64,6 +64,7 @@ const getRewardSettings = () => ({Exp:true});
 const saveRewardHistoryEntry = entry => history.push(entry);
 const markToday = (status, details = {}) => { daily = {status,dateKey:cycle,...details}; finished = ['looted','looted_external','skipped'].includes(status); };
 const getDailyState = () => daily;
+const getStoredJson = (key, fallback) => key === 'reward_history' ? history : fallback;
 const REWARDS = [{id:'Exp',label:'Опыт'}];
 let postReply = {status:'ok',reward_type:'Exp',step:223};
 let postGachaReward = async () => { posts++; return postReply; };
