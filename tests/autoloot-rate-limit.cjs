@@ -15,6 +15,7 @@ const funcs=['autoLootRateLimitError','readAutoLootRateLimit','checkAutoLootRate
  'saveDiagnosticLog','installStorageListener','removeStorageListener','getPanelCountdown','handleCardError',
  'collectWatchSnowStone','getGmStoreKey','diagnosticSecretId','diagnosticTruncate','diagnosticSanitize',
  'diagnosticSanitizeBody','diagnosticParseResponse','watchRewardsActive','readWatchGundamState','isWatchGundamClickable',
+ 'getWatchGundamPage','watchGundamContext','watchGundamDetails','watchGundamWaitReason','createWatchGundamFrame','prepareWatchGundamFrame','flushWatchFrameSnow','queueWatchFrameSnow','runWatchGundamFrames',
  'showWatchGundamWaitingPanel','getWatchGundamTripId','startWatchGundamTrip','waitForWatchGundamTrip',
  'returnFromWatchGundamTrip','runWatchGundamTrip','resumeWatchAfterGundamTrip',
  'finishWatchGundamAfterSnow','watchGundamAfterSnowClaim','scheduleWatchGundamProbe','refreshWatchGundamWidget',
@@ -37,6 +38,7 @@ function runtime(storage=new Map(),domain='animesss.tv',tabStorage=new Map()){
  const RETRY_NO_HASH_MS=5000,NEXT_LOOP_EXTRA_DELAY=0,NO_CARD_RETRY_DELAY_MS=15000,MAX_FAILED_ATTEMPTS_KEY='maxFailures';
  const GUNDAM_PAGE_PATH='/aniserials/video/action/2919-pokemon.html',GUNDAM_TRIP_TIMEOUT_MS=300000;
  const GUNDAM_TRIP_STORAGE='aw_gundam_trip_v1';
+ ${source.match(/^ +const GUNDAM_FRAME_.+$/gm).join('\n')}
  const TAB_LOCK_KEY='lock',TAB_ID='tab',ANIME_DB_KEY='db';let storageListenerId=null,storageHandler=null,rateLimitStorageListenerId=null;
  let rateLimitUntil=0,scriptEnabledWatch=true,checkNewCardTimeoutId=null,nextRunAt=0,isLoopRunning=false;
  let visible=true,leader=true,animeDbEmpty=false,pauseOnLimitEnabled=true,diagnosticRequestSequence=0,panelPaused=false;
@@ -44,14 +46,14 @@ function runtime(storage=new Map(),domain='animesss.tv',tabStorage=new Map()){
  const currentUser='Test',cfg={modAutoLootCards:true},unsafeWindow={dle_login_hash:'test-only',new_hidden_game:0};
  let watchGundamNode=null,watchGundamObserver=null,watchGundamProbe=null,watchGundamAfterSnow=null;
  let watchGundamBusy=false,watchGundamSeenDay='',watchGundamHandledDay='',watchGundamCollectedDay='';
- let resolveWatchGundamTrip=null,watchGundamTripDeadline=0;
+ let resolveWatchGundamTrip=null,watchGundamTripDeadline=0,watchGundamFrame=null;
  let gundamWidget=null;
  const window={__suiteAutoLootCardsInstalled:true,innerWidth:1000,innerHeight:600,addEventListener(){},removeEventListener(){}};
  window.top=window;
- const body={children:[],append(...nodes){this.children.push(...nodes);}};
+ const body={children:[],append(...nodes){this.children.push(...nodes);for(const node of nodes){node.isConnected=true;for(const child of node.children)child.isConnected=true;}}};
  const document={hasFocus:()=>true,visibilityState:'visible',querySelector:()=>gundamWidget,body,
   createElement(tag){return {tag,style:{},children:[],attributes:{},setAttribute(k,v){this.attributes[k]=v;},
-   append(...nodes){this.children.push(...nodes);}};}};
+   append(...nodes){this.children.push(...nodes);},remove(){this.isConnected=false;body.children=body.children.filter(n=>n!==this);}};}};
  const snowMessage='Вы нашли снежный камень духа и стали ближе к небесному просветлению, ваша награда 100 камней духа';
  const gundamMessage='Гандаму было приятно пообщаться и он оставил в награду 100 камней духа';
  function makeGundam(moving=false){
@@ -182,6 +184,7 @@ async function main(){
  await mixed.run('mainCardCheckLogic()');
  check(mixed.run("requests.length===3 && requests.every(r=>r.body?.includes('kodik_data[translation][id]=20') && r.body.includes('kodik_data[episode]=3'))"),'watch requests use the voice that actually has the target episode');
  const snow=runtime();
+ snow.run("location.pathname=GUNDAM_PAGE_PATH");
  snow.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({cards:{id:1},snow_stone_gift:' test-snow '})),new Response(JSON.stringify({status:'ok'})));");
  await snow.run('mainCardCheckLogic()');
  await snow.run('Promise.all([...snowLocks.values()])');
@@ -191,6 +194,7 @@ async function main(){
  check(snow.run("logs.some(e=>e.event==='snow_stone_collected') && !JSON.stringify(logs).includes('test-snow')"),'confirmed activation logged without exposing gift code');
 
  const reloadSnow=runtime(snow.storage);
+ reloadSnow.run("location.pathname=GUNDAM_PAGE_PATH");
  reloadSnow.run('let animationStarts=0; unsafeWindow.startSnowGift=()=>{animationStarts++;};');
  await reloadSnow.run("Promise.all([collectWatchSnowStone('test-snow','test-only'), collectWatchSnowStone(' Нет ','test-only'), collectWatchSnowStone(null,'test-only')])");
  check(reloadSnow.run('requests.length')===0,'reload and empty or placeholder rewards make no additional claim');
@@ -200,6 +204,7 @@ async function main(){
  check(reloadSnow.run('animationStarts===0'),'duplicate and rejected codes cannot start the site animation');
 
  const stoneOnly=runtime();
+ stoneOnly.run("location.pathname=GUNDAM_PAGE_PATH");
  stoneOnly.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({reason:'no',snow_stone_gift:12345})),new Response(JSON.stringify({status:'ok'})));");
  await stoneOnly.run('mainCardCheckLogic()');
  await stoneOnly.run('Promise.all([...snowLocks.values()])');
@@ -207,6 +212,7 @@ async function main(){
  check(stoneOnly.run('snowNotices.length===1 && skippedEpisodes.length===1'),'snow claim leaves the no-card response handling in place');
 
  const limitedSnow=runtime();
+ limitedSnow.run("location.pathname=GUNDAM_PAGE_PATH");
  limitedSnow.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({cards:{id:1},snow_stone_gift:'limited-snow'})),new Response('limited',{status:429}));");
  await limitedSnow.run('mainCardCheckLogic()');
  await limitedSnow.run('Promise.all([...snowLocks.values()])');
@@ -216,6 +222,7 @@ async function main(){
  check(limitedSnow.run("requests.length===5 && snowNotices.length===1"),'explicit throttling permits another attempt if the site repeats the code');
 
  const followup=runtime();
+ followup.run("location.pathname=GUNDAM_PAGE_PATH");
  followup.run("replies.push(new Response(JSON.stringify({status:'ok',text:snowMessage})));");
  await followup.run("collectWatchSnowStone('first-winter-code','test-only',true)");
  check(followup.run("logs.some(e=>e.event==='snow_stone_found' && e.data.hasCard) && snowNotices[0][1]===snowMessage"),'snow occurrence and confirmed reward are recorded');
@@ -240,6 +247,7 @@ async function main(){
  check(followup.run('requests.length')===3,'animation cycles cannot repeat today’s Gundam claim');
 
  const unavailableAnimation=runtime();
+ unavailableAnimation.run("location.pathname=GUNDAM_PAGE_PATH");
  unavailableAnimation.run("unsafeWindow.startSnowGift=()=>Promise.reject(Error('stylesheet failed')); replies.push(new Response(JSON.stringify({status:'ok',text:snowMessage})));");
  await unavailableAnimation.run("collectWatchSnowStone('snow-with-animation-error','test-only')");
  unavailableAnimation.run('fireTimer(watchGundamAfterSnow.timer);');
@@ -270,6 +278,12 @@ async function main(){
  check(uncertainGundam.run("requests.length===1 && logs.some(e=>e.event==='gundam_collect_failed')"),'an uncertain greeting is logged and never resent that day');
 
  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ // Simulate a pending trip persisted before upgrading.
+ async function oldTrip(r,code){
+  await r.run(`(async()=>{const id='previous-version';sessionStorage.setItem(GUNDAM_TRIP_STORAGE,id);
+   await GM_setValue(GUNDAM_TRIP_STORAGE+'_'+location.host,{id,code:${JSON.stringify(code)},account:currentUser,
+    hasCard:true,returnUrl:location.href,resumeAt:nextRunAt,expiresAt:now+GUNDAM_TRIP_TIMEOUT_MS});location.replace(GUNDAM_PAGE_PATH);})()`);
+ }
  const readTrip="GM_getValue(GUNDAM_TRIP_STORAGE+'_'+location.host,null)";
  const runTrip='(async()=>runWatchGundamTrip(await '+readTrip+'))()';
  const returnTrip='(async()=>resumeWatchAfterGundamTrip(await '+readTrip+'))()';
@@ -278,13 +292,11 @@ async function main(){
   const original=runtime(shared,domain,tabStorage);
   const from='https://'+domain+'/user/cards/?page=2#filters';
   original.run('canNavigate=true; location.href='+JSON.stringify(from)+';');
-  original.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({cards:{id:1},snow_stone_gift:'transferred-snow'})));");
-  await original.run('mainCardCheckLogic()');
-  await original.run('Promise.all([...snowLocks.values()])');
+  await oldTrip(original,'transferred-snow');
   const trip=await original.run(readTrip);
   const url=original.run('location.href');
   check(url==='https://'+domain+'/aniserials/video/action/2919-pokemon.html' && trip.returnUrl===from,'open the Pokémon page in the same tab on the current domain and preserve the full source URL');
-  check(!url.includes('transferred-snow') && original.run('processed===1 && requests.length===3 && navigations.length===1'),'save card progress before navigation and keep the snow code out of the URL');
+  check(!url.includes('transferred-snow') && original.run('navigations.length===1'),'legacy snow code is not in the URL');
 
   let pokemon=runtime(shared,domain,tabStorage);
   pokemon.run('canNavigate=true; location.href='+JSON.stringify(url)+'; visible=false;');
@@ -316,13 +328,13 @@ async function main(){
   check(home.run('getWatchGundamTripId()===null && requests.length===0 && snowNotices[0][1]===gundamMessage'),'restore original page and show reward without repeating redemption');
   home.run("replies.push(new Response(JSON.stringify({status:'ok'})));");
   await home.run("collectWatchSnowStone('later-snow','test-only')");
-  check(home.run('navigations.length===0 && requests.length===1'),'subsequent snow collects normally after the daily reward');
+  check(home.run('navigations.length===0 && !requests.length && watchGundamFrame.snow.only'),'subsequent snow waits for an anime page after the daily reward');
  }
 
  const sharedTimeout=new Map(),timeoutTabStorage=new Map();
  const departure=runtime(sharedTimeout,'animesss.tv',timeoutTabStorage);
  departure.run('canNavigate=true;');
- await departure.run("collectWatchSnowStone('snow-before-hidden-timeout','test-only')");
+ await oldTrip(departure,'snow-before-hidden-timeout');
  const hidden=runtime(sharedTimeout,'animesss.tv',timeoutTabStorage);
  hidden.run("canNavigate=true; location.href=new URL(GUNDAM_PAGE_PATH,location.href).href; visible=false;");
  const hiddenTrip=hidden.run(runTrip);
@@ -334,29 +346,197 @@ async function main(){
  const fallback=runtime(sharedTimeout,'animesss.tv',timeoutTabStorage);
  fallback.run("canNavigate=true; replies.push(new Response(JSON.stringify({status:'ok'})));");
  await fallback.run(returnTrip);
- check(fallback.run("navigations.length===0 && requests.length===1 && requests[0].body.get('code')==='snow-before-hidden-timeout'"),'recover unspent snow on the original page without restarting the trip');
+ check(fallback.run("navigations.length===0 && requests.length===0 && watchGundamFrame.snow.only && watchGundamFrame.snow.pending[0].code==='snow-before-hidden-timeout'"),'recover unspent snow only through the anime frame without restarting the trip');
 
  const rewardTimeoutStorage=new Map(),rewardTimeoutTab=new Map();
  const rewardDeparture=runtime(rewardTimeoutStorage,'animesss.tv',rewardTimeoutTab);
  rewardDeparture.run('canNavigate=true;');
- await rewardDeparture.run("collectWatchSnowStone('snow-without-appearance','test-only')");
+ await oldTrip(rewardDeparture,'snow-without-appearance');
  const waiting=runtime(rewardTimeoutStorage,'animesss.tv',rewardTimeoutTab);
  waiting.run("canNavigate=true; location.href=new URL(GUNDAM_PAGE_PATH,location.href).href; unsafeWindow.startSnowGift=async()=>{}; replies.push(new Response(JSON.stringify({status:'ok'})));");
  const waitingTrip=waiting.run(runTrip);
  await settle();
- waiting.run('now+=30000; fireTimer(watchGundamAfterSnow.timer);');
+ waiting.run('now+=120000; fireTimer(watchGundamAfterSnow.timer);');
  check(waiting.run('location.pathname===GUNDAM_PAGE_PATH && requests.length===1'),'keep waiting for Gundam after the short diagnostic window');
- waiting.run('now+=GUNDAM_TRIP_TIMEOUT_MS-30000; fireTimer([...timers].find(([,entry])=>entry.ms===GUNDAM_TRIP_TIMEOUT_MS)?.[0]);');
+ waiting.run('now+=GUNDAM_TRIP_TIMEOUT_MS-120000; fireTimer([...timers].find(([,entry])=>entry.ms===GUNDAM_TRIP_TIMEOUT_MS)?.[0]);');
  await waitingTrip;
  const rewardTimeout=await waiting.run(readTrip);
  check(waiting.run("location.pathname==='/labyrinth/' && requests.length===1") && rewardTimeout.snowCollected && rewardTimeout.result.status==='reward_timeout','return at the five-minute deadline when only the snow was confirmed');
  await waiting.run(returnTrip);
  check(waiting.run('requests.length===1 && getWatchGundamTripId()===null'),'returning after timeout never resends the confirmed snow');
 
+ // An embedded page must skip all suite startup, even if the site has changed window.name.
+ for(const child of [{name:'aw-gundam-frame'},{name:'',frameElement:{name:'aw-gundam-frame'}}]){
+  const context={window:{top:{},...child}};
+  vm.runInNewContext(source,context);
+  check(!context.window.__suiteAutoLootCardsInstalled,'the named preview never starts another copy of the helper');
+ }
+ // A visible, same-origin iframe runs only the site animation. A single parent controls all claims.
+ const frameSetup=`
+ let starts=0,destroyed=0,framePosts=0,frameSnowPosts=0,frameWidget=null;
+ const frameDoc={
+  body:{},head:{append(){}},createElement:document.createElement,getElementById:()=>null,
+  querySelector:()=>frameWidget
+ };
+ const framePage={
+  location:new URL(GUNDAM_PAGE_PATH,location.href),document:frameDoc,dle_login_hash:'test-only',new_hidden_game:0,
+  innerWidth:200,innerHeight:110,SnowGift:{},matchMedia:()=>({matches:false}),
+  async startSnowGift(){
+   starts++;frameWidget={isConnected:true,moving:false,x:220,ownerDocument:frameDoc,
+    classList:{contains:()=>frameWidget.moving},closest:()=>({}),
+    getBoundingClientRect:()=>({left:frameWidget.x,right:frameWidget.x+50,width:50,top:10,bottom:90,height:80})};
+   this.SnowGift.current={paused:false,elapsed:12500,destroy:()=>{destroyed++;frameWidget=null;framePage.SnowGift.current=null;}};
+  },
+  fetch(url,opts){if(url.includes('find_snow_diamond'))frameSnowPosts++;else framePosts++;return fetch(url,opts);}
+ };
+ frameDoc.defaultView=framePage;
+ function loadPreview(){const frame=watchGundamFrame.frame;frame.contentWindow=framePage;frame.onload();}
+ function movePreview(){frameWidget.moving=true;frameWidget.x=60;watchGundamObserver.callback();fireTimer(watchGundamProbe);}
+ `;
+ async function openPreview(r){
+  r.run(frameSetup);
+  r.run("canNavigate=true;replies.push(new Response(JSON.stringify({status:'ok',text:snowMessage})));");
+  await r.run("collectWatchSnowStone('preview-snow','test-only',true)");
+  await settle();
+ }
+ async function expirePreview(r){
+  r.run('now+=GUNDAM_FRAME_TIMEOUT_MS;fireTimer(watchGundamFrame.timer);');
+  await settle();
+ }
+ for(const domain of ['animesss.tv','animesss.com']){
+  const r=runtime(new Map(),domain);
+  r.run(frameSetup);
+  r.run("canNavigate=true;replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({cards:{id:1},snow_stone_gift:'frame-snow'})),new Response(JSON.stringify({status:'ok'})));");
+  await r.run('mainCardCheckLogic()');
+  await r.run('Promise.all([...snowLocks.values()])');
+  await settle();
+  check(r.run('processed===1 && requests.length===3 && navigations.length===0 && watchGundamFrame.attempt===1 && timers.get(watchGundamFrame.timer).ms===120000'),'card bookkeeping only before the two-minute preview');
+  check(r.run("watchGundamFrame.frame.src===GUNDAM_PAGE_PATH && watchGundamFrame.panel.style.pointerEvents==='none' && watchGundamFrame.frame.tabIndex===-1"),'small Pokémon preview stays on the current domain, without stealing clicks or focus');
+  r.run("gundamWidget=makeGundam(true);refreshWatchGundamWidget();fireTimer(watchGundamProbe);");
+  check(r.run('requests.length===3 && !watchGundamObserver'),'a visible parent widget cannot stand in for an unloaded iframe');
+  r.run('loadPreview()');await settle();
+  check(r.run("requests.length===4 && frameSnowPosts===1 && requests[3].url==='https://'+domain+'/index.php?controller=ajax&mod=find_snow_diamond' && requests[3].body.get('code')==='frame-snow' && logs.some(e=>e.event==='snow_stone_collected' && e.data.route==='iframe')"),'snow is claimed exactly once in the anime frame');
+  check(r.run("starts===1 && watchGundamObserver.observed.length===2 && watchGundamNode===frameWidget"),'one observer watches only the frame widget and its root');
+  r.run("frameWidget.moving=true;watchGundamObserver.callback();fireTimer(watchGundamProbe);");
+  check(r.run('framePosts===0 && watchGundamProbe!==null'),'frame viewport is used instead of the larger parent viewport');
+  r.run("replies.push(new Response(JSON.stringify({status:'ok',result:gundamMessage})));movePreview();");
+  await r.run('Promise.all([...snowLocks.values()])');await settle();
+  check(r.run("framePosts===1 && requests.at(-1).url==='https://'+domain+'/index.php?controller=ajax&mod=new_hidden_game' && navigations.length===0"),'one greeting from the iframe, no navigation');
+  check(r.run("body.children.length===0 && watchGundamFrame===null && watchGundamObserver===null && !watchGundamProbe && resolveWatchGundamTrip===null"),'success removes frame, observer and callbacks');
+  check(r.run("logs.some(x=>x.event==='gundam_frame_result' && x.data.status==='collected' && x.data.attempt===1) && !/frame-snow|test-only/.test(JSON.stringify(logs))"),'attempt outcome without a raw gift or login hash');
+  r.run("replies.push(new Response(JSON.stringify({status:'ok'})));");
+  await r.run("collectWatchSnowStone('new-snow','test-only');");
+  check(r.run("requests.length===5 && watchGundamFrame.snow.only"),'daily greeting does not allow a snow claim on a non-anime page');
+  r.run('loadPreview()');await settle();
+  check(r.run("requests.length===6 && !watchGundamFrame && navigations.length===0 && framePosts===1 && frameSnowPosts===2 && starts===1"),'another snow is collected in the anime frame without repeating the animation or greeting');
+ }
+ const retryStorage=new Map(),retryTab=new Map(),retryRoute=runtime(retryStorage,'animesss.com',retryTab);
+ const retryFrom='https://animesss.com/labyrinth/?room=2#atlas';
+ retryRoute.run('location.href='+JSON.stringify(retryFrom)+';');
+ await openPreview(retryRoute);
+ retryRoute.run('framePage.matchMedia=()=>({matches:true});loadPreview()');await settle();
+ for(let n=1;n<=3;n++){
+  retryRoute.run('framePage.SnowGift.current.paused=true;framePage.SnowGift.current.elapsed=0;');
+  check(retryRoute.run('watchGundamFrame.attempt')===n && retryRoute.run('requests.length===1 && navigations.length===0'),'no early navigation or duplicate snow, attempt '+n);
+  await expirePreview(retryRoute);
+ }
+ check(retryRoute.run("starts===3 && destroyed===2 && framePosts===0 && body.children.length===0 && navigations.length===1"),'two animation restarts reuse the loaded page, third timeout switches to same-tab route');
+ check(retryRoute.run("logs.filter(x=>x.event==='gundam_frame_result' && x.data.reason==='reduced_motion' && x.data.paused && x.data.elapsedMs===120000).length===3"),'paused animation and timing logged once per attempt');
+ const retryTrip=await retryRoute.run(readTrip);
+ check(retryTrip.snowCollected && !retryTrip.code && retryTrip.returnUrl===retryFrom && retryTrip.expiresAt-retryTrip.startedAt===300000,'fallback retains confirmed state, full URL and timeout without storing another snow code');
+ const retryDestination=runtime(retryStorage,'animesss.com',retryTab);
+ retryDestination.run("canNavigate=true;location.pathname=GUNDAM_PAGE_PATH;unsafeWindow.startSnowGift=async()=>{gundamWidget=makeGundam(true);};replies.push(new Response(JSON.stringify({status:'ok',result:gundamMessage})));");
+ retryDestination.c.departedAt=retryTrip.startedAt;
+ retryDestination.run('now=departedAt;');
+ const retryDone=retryDestination.run(runTrip);
+ await settle();retryDestination.run('fireTimer(watchGundamProbe)');await retryDone;
+ check(retryDestination.run("requests.length===1 && requests[0].url.includes('new_hidden_game')") && retryDestination.run('location.href')===retryFrom,'fallback only greets and returns with exact query and hash');
+ check(retryDestination.run("logs.some(x=>x.event==='gundam_trip_returned' && x.data.status==='collected' && x.data.route==='trip' && x.data.widgetPresent && x.data.snowCollected)"),'trip logs the final widget before cleanup');
+ const cancelled=runtime();
+ await openPreview(cancelled);
+ cancelled.run("visible=false;");await expirePreview(cancelled);
+ check(cancelled.run("!watchGundamFrame && !navigations.length && !framePosts"),'hidden tabs cannot redirect on timeout');
+ const changed=runtime();
+ await openPreview(changed);changed.run("framePage.dle_login_hash='different';loadPreview();");await settle();
+ check(changed.run("!watchGundamFrame && !framePosts && !starts && logs.some(x=>x.data.status==='account_changed')"),'login mismatch stops before animation or greeting');
+ const noFrame=runtime();
+ await openPreview(noFrame);
+ for(let n=1;n<=3;n++)await expirePreview(noFrame);
+ check(noFrame.run("navigations.length===1 && requests.length===0 && !watchGundamFrame && logs.filter(x=>x.data.reason==='frame_loading').length===3"),'unavailable frame also falls back after three tries');
+ const pendingTrip=await noFrame.run(readTrip);
+ check(!pendingTrip.snowCollected && pendingTrip.pendingSnow.length===1 && !noFrame.run("location.href.includes('preview-snow')"),'unclaimed snow is transferred privately only when the iframe could not load');
+ const pendingDestination=runtime();
+ pendingDestination.c.pendingTrip=structuredClone(pendingTrip);
+ pendingDestination.run("now=pendingTrip.startedAt;canNavigate=true;location.pathname=GUNDAM_PAGE_PATH;unsafeWindow.startSnowGift=async()=>{gundamWidget=makeGundam(true)};replies.push(new Response(JSON.stringify({status:'ok'})),new Response(JSON.stringify({status:'ok',result:gundamMessage})));");
+ const pendingDone=pendingDestination.run('runWatchGundamTrip(pendingTrip)');
+ await settle();
+ check(pendingDestination.run("requests.length===1 && requests[0].url.includes('find_snow_diamond') && requests[0].body.get('code')==='preview-snow' && pendingTrip.snowCollected && !pendingTrip.pendingSnow.length"),'destination claims the unspent snow before starting animation');
+ pendingDestination.run("fireTimer(watchGundamProbe)");await pendingDone;
+ check(pendingDestination.run("requests.length===2 && requests[1].url.includes('new_hidden_game') && navigations.length===1"),'one greeting after fallback snow claim and bounded return');
+
+ const multiple=runtime();
+ await openPreview(multiple);
+ multiple.run("replies.push(new Response(JSON.stringify({status:'ok'})),new Response(JSON.stringify({status:'ok'})));");
+ await multiple.run("Promise.all([collectWatchSnowStone('another-one','test-only'),collectWatchSnowStone('preview-snow','test-only')])");
+ check(multiple.run("!requests.length && watchGundamFrame.snow.pending.length===2"),'distinct codes await the anime page, duplicates are ignored');
+ multiple.run("loadPreview();");await settle();
+ check(multiple.run("frameSnowPosts===2 && starts===1 && requests[0].body.get('code')==='preview-snow' && requests[1].body.get('code')==='another-one'"),'multiple pending stones use the same frame before one animation');
+ multiple.run("now+=60000;const originalTimer=watchGundamFrame.timer;");
+ await multiple.run("collectWatchSnowStone('during-animation','test-only')");await settle();
+ check(multiple.run("requests.length===3 && frameSnowPosts===3 && starts===1 && watchGundamFrame.timer===originalTimer && watchGundamFrame.attempt===1"),'snow during the wait does not restart attempts or open another page');
+
+ const rejected=runtime();
+ await openPreview(rejected);
+ rejected.run("replies[0]=new Response(JSON.stringify({status:'no'}));loadPreview()");await settle();
+ check(rejected.run("frameSnowPosts===1 && !framePosts && !starts && !watchGundamFrame && !navigations.length && logs.some(x=>x.data.status==='snow_unconfirmed')"),'a rejected snow cannot start Gundam or reuse its code');
+ const delayedSnow=runtime();
+ await openPreview(delayedSnow);
+ delayedSnow.run("let confirmSnow;replies[0]=new Promise(resolve=>{confirmSnow=()=>resolve(new Response(JSON.stringify({status:'ok'})));});loadPreview();refreshWatchGundamWidget();");
+ await settle();
+ check(delayedSnow.run("frameSnowPosts===1 && !starts && !watchGundamObserver"),'no animation before the site confirms the snow');
+ delayedSnow.run("confirmSnow()");await settle();
+ check(delayedSnow.run("frameSnowPosts===1 && starts===1 && watchGundamObserver"),'the confirmed snow starts animation in the same iframe');
+ const second=runtime();
+ await openPreview(second);second.run('loadPreview()');await settle();
+ await expirePreview(second);
+ second.run("replies.push(new Response(JSON.stringify({status:'ok',result:gundamMessage})));movePreview()");
+ await second.run('Promise.all([...snowLocks.values()])');await settle();
+ check(second.run("framePosts===1 && starts===2 && !navigations.length && logs.some(x=>x.data.attempt===2 && x.data.status==='collected')"),'success on the second attempt cancels the third and fallback');
+ const lost=runtime();
+ await openPreview(lost);lost.run("loadPreview();");await settle();
+ lost.run("replies.push(new Error('connection lost'));movePreview();");
+ await lost.run('Promise.all([...snowLocks.values()])');await settle();
+ check(lost.run("framePosts===1 && !watchGundamFrame && !navigations.length && logs.some(x=>x.data.status==='request_failed')"),'unconfirmed POST never triggers another attempt');
+
+ const pausedTrip=runtime(new Map(),'animesss.com');
+ pausedTrip.run("canNavigate=true;location.pathname=GUNDAM_PAGE_PATH;unsafeWindow.matchMedia=()=>({matches:true});unsafeWindow.startSnowGift=async()=>{gundamWidget=makeGundam();unsafeWindow.SnowGift={current:{paused:true,elapsed:0}};};");
+ pausedTrip.c.savedTrip=structuredClone(retryTrip);
+ const pausedDone=pausedTrip.run('now=savedTrip.startedAt;runWatchGundamTrip(savedTrip)');
+ await settle();
+ pausedTrip.run('now+=120000;fireTimer(watchGundamAfterSnow.timer)');
+ await pausedDone;
+ check(pausedTrip.run("!requests.length && navigations.length===1 && logs.some(x=>x.event==='gundam_trip_returned' && x.data.status==='animation_paused' && x.data.reason==='reduced_motion' && x.data.elapsedMs===120000)"),'confirmed reduced motion pause returns at the first checkpoint instead of waiting 5 minutes');
+ const stale=runtime();
+ await openPreview(stale);stale.run('framePage.new_hidden_game=1;loadPreview()');await settle();
+ check(stale.run("!starts && !framePosts && frameSnowPosts===1 && !watchGundamFrame && logs.some(x=>x.data.status==='already_collected')"),'newer site state in frame prevents unnecessary animation or duplicate claim');
+ const delayed=runtime();
+ await openPreview(delayed);
+ delayed.run("const savedAnimation=framePage.startSnowGift;delete framePage.startSnowGift;loadPreview();");
+ check(delayed.run("!starts && !framePosts && watchGundamFrame.reason==='animation_not_ready'"),'iframe can load before its animation script');
+ delayed.run("framePage.startSnowGift=savedAnimation;refreshWatchGundamWidget();refreshWatchGundamWidget();");await settle();
+ check(delayed.run("starts===1 && watchGundamObserver!==null"),'heartbeat picks up a late site script exactly once');
+ await delayed.run("recordWatchGundamCollection(getMskDateKey(),'site')");await settle();
+ check(delayed.run("!watchGundamFrame && !framePosts && !navigations.length && !watchGundamObserver"),'native greeting during frame wait stops automation');
+ const throttled=runtime();
+ await openPreview(throttled);throttled.run('loadPreview()');await settle();
+ throttled.run("replies.push(new Response('limited',{status:429}));movePreview();");
+ await throttled.run('Promise.all([...snowLocks.values()])');await settle();
+ check(throttled.run("framePosts===1 && !watchGundamFrame && !navigations.length && rateLimitUntil-now===60000 && logs.some(x=>x.data.status==='rate_limit')"),'429 on a greeting does not trigger frame retries or immediate navigation');
  const blockedNavigation=runtime();
- blockedNavigation.run("replies.push(new Response(JSON.stringify({status:'ok'})));");
- await blockedNavigation.run("collectWatchSnowStone('fallback-snow','test-only')");
- check(blockedNavigation.run("requests.length===1 && getWatchGundamTripId()===null && logs.some(e=>e.event==='gundam_trip_failed' && e.data.reason==='navigation_failed')"),'navigation failure falls back locally and clears the pending trip');
+ await openPreview(blockedNavigation);
+ blockedNavigation.run('canNavigate=false;');
+ for(let n=1;n<=3;n++)await expirePreview(blockedNavigation);
+ check(blockedNavigation.run("requests.length===0 && getWatchGundamTripId()===null && logs.some(e=>e.event==='gundam_trip_failed' && e.data.reason==='navigation_failed')"),'navigation failure never claims snow on the wrong page and clears the trip');
 
  console.log(JSON.stringify({result:'AUTOLOOT_RATE_LIMIT_OK',checks}));
 }
