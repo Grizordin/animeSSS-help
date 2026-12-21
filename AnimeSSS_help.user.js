@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AnimeSSS помощник
 // @namespace    http://tampermonkey.net/
-// @version      3.96
+// @version      3.97
 // @description  Комбайн функций для animesss.tv/com
 // @author       BETEP_B_TYMAHE
 // @match        https://animesss.tv/*
@@ -82,7 +82,7 @@
     modMenuBg:        false,  // фон меню
     menuBgDim:        0.42,   // затемнение фона меню
     menuTextClarity:  0.75,   // четкость текста меню
-    modProfileBtns:   false,  // кнопки "Открытые S" и "Желаемые"
+    modProfileBtns:   false,  // быстрые переходы в коллекции карт профиля
     modEnlightenment: false,  // просветление
     modVoteCardsToggle:false, // скрытие голосования
     modSuggestionAuthors:false,// предложка и авторы на голосовании
@@ -1554,9 +1554,8 @@
       if(cfg.modStats && statsAnchor && (!document.getElementById('cv-stats-btn') || !document.getElementById('cv-stats-panel'))){
         report('suite', 'pack_stats_ui_missing');
       }
-      const profileHeader = document.querySelector('.usn-sect__header.d-flex.ai-center.c-gap-10.r-gap-10');
-      if(cfg.modProfileBtns && profileHeader?.querySelector('a.usn-sect__title[href*="/user/cards/?name="]')
-        && !profileHeader.querySelector('.open-s-button,.wish-button,.created-button,.replacements-button')){
+      const profileLink=cfg.modProfileBtns && findProfileCollectionLink();
+      if(profileLink && !profileButtonsReady(profileLink)){
         report('suite', 'profile_buttons_missing');
       }
       const menuModal = document.querySelector('.lgn.is-active, .lgn.done, .lgn');
@@ -2437,7 +2436,53 @@
       background-color: var(--ap-soft) !important;
       border-color: var(--ap-line) !important;
     }
-    /* Touch-phone layout also applies when zooming out enlarges the CSS viewport. */
+    /* Быстрые ссылки в шапке коллекции Sakura. */
+    #sk-cards .sk-head.suite-profile-buttons {
+      container: suite-collection / inline-size;
+      display:flex; align-items:center; justify-content:space-between;
+      flex-wrap:wrap; gap:4px 10px;
+    }
+    #sk-cards .suite-profile-buttons > #sk-collection-title { flex:0 1 auto; }
+    #sk-cards .suite-profile-links {
+      display:flex; justify-content:center; gap:8px;
+    }
+    #sk-cards .suite-profile-links a {
+      display:inline-flex; align-items:center; justify-content:center; gap:6px;
+      box-sizing:border-box; min-width:0; min-height:33px; padding:4px 12px;
+      border:1px solid #edc18d40; border-radius:9px; background:#ffdea30b;
+      color:var(--sk-ink,#fff4e6); font-size:13px; font-weight:600;
+      line-height:1.25; text-decoration:none; text-align:center;
+    }
+    #sk-cards .suite-profile-links svg {
+      flex:none; width:16px; height:16px; color:var(--sk-pink,#f9d7aa);
+    }
+    #sk-cards .suite-profile-links a:is(:hover,:focus-visible) {
+      color:var(--sk-pink,#f9d7aa); background:#513d3b; border-color:#937153;
+    }
+    @container suite-collection (max-width:900px) {
+      #sk-cards .suite-profile-links { gap:6px; }
+      #sk-cards .suite-profile-links a { font-size:12px; padding-inline:8px; gap:5px; }
+      #sk-cards .suite-profile-links svg { width:14px; height:14px; }
+    }
+    @container suite-collection (max-width:760px) {
+      #sk-cards .suite-profile-links { order:1; flex-basis:100%; margin-bottom:7px; }
+    }
+    @container suite-collection (max-width:520px) {
+      #sk-cards .suite-profile-links { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+      #sk-cards .suite-profile-links a { min-height:44px; font-size:13px; padding-inline:4px; }
+    }
+    @container suite-collection (max-width:305px) {
+      #sk-cards .suite-profile-links a { font-size:12px; padding-inline:2px; gap:4px; }
+      #sk-cards .suite-profile-buttons > #sk-collection-title { font-size:15px; }
+    }
+    /* Сайт сворачивает «Все карты» в стрелку уже при 305px. */
+    @container suite-collection (min-width:240px) and (max-width:305px) {
+      #sk-cards .sk-head.suite-profile-buttons > a.sk-link { width:auto; font-size:12px; gap:2px; }
+    }
+    @media (pointer:coarse) {
+      #sk-cards .suite-profile-links a { min-height:44px; }
+    }
+    /* Старая шапка профиля на сенсорных экранах. */
     @media (hover:none) and (pointer:coarse) {
       .usn-sect__header.suite-profile-buttons {
         flex-direction:column !important;
@@ -4766,26 +4811,69 @@
 
   function addProfileButtons(){
     if(!cfg.modProfileBtns)return;
-    const header=document.querySelector('.usn-sect__header.d-flex.ai-center.c-gap-10.r-gap-10'); if(!header)return;
-    if(header.querySelector('.open-s-button')||header.querySelector('.wish-button')||header.querySelector('.created-button')||header.querySelector('.replacements-button'))return;
-    const link=header.querySelector('a.usn-sect__title[href*="/user/cards/?name="]'); if(!link)return;
-    const url=new URL(link.href,location.origin); const username=url.searchParams.get('name'); if(!username)return;
-    const encodedUsername=encodeURIComponent(username);
+    const link=findProfileCollectionLink();
+    if(!link || profileButtonsReady(link))return;
+    const header=link.parentElement;
+    const modern=header.classList.contains('sk-head');
+    const username=new URL(link.href,location.origin).searchParams.get('name');
+    if(header.classList.contains('suite-profile-buttons'))clearProfileHeader(header);
+    if(!username)return;
+
+    const name=encodeURIComponent(username);
+    const items=[
+      ['open-s-button','Открытые S',`/user/cards/?name=${name}&rank=s&locked=0`,
+        '<rect x="4.5" y="10.5" width="15" height="10.5" rx="3"/><path d="M7 10V7a4.5 4.5 0 0 1 9-1M12 15v2"/>'],
+      ['wish-button','Желаемое',`/user/cards/?name=${name}&locked=0&in_list=1`,
+        '<path d="M12 20.5 4.1 13A5.9 5.9 0 0 1 12 4.4 5.9 5.9 0 0 1 19.9 13Z"/>'],
+      ['created-button','На модерации',`/user/${name}/cards_created/?moderation=1`,
+        '<circle cx="12" cy="12" r="9"/><path d="M12 6.8V12l3.8 2.4"/>'],
+      ['replacements-button','Замены',`/user/${name}/cards_replacements/`,
+        '<path d="M3 8h17l-4-4M21 16H4l4 4"/>']
+    ];
+    const group=document.createElement('div');
+    group.className='suite-profile-links';
+    group.setAttribute('role','group');
+    group.setAttribute('aria-label','Быстрые переходы по картам');
+    for(const [key,label,href,icon] of items){
+      const button=document.createElement('a');
+      button.href=href;
+      button.className='suite-profile-link '+key;
+      if(modern){
+        button.innerHTML=`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>`;
+      }else{
+        button.classList.add('usn-sect__title');
+        button.style.marginLeft=group.childElementCount?'55px':'40px';
+        button.innerHTML='<span class="fal fa-yin-yang" aria-hidden="true"></span>';
+      }
+      button.append(' '+label);
+      group.append(button);
+    }
     header.classList.add('suite-profile-buttons');
-    const sBtn=document.createElement('a'); sBtn.href=`/user/cards/?name=${encodedUsername}&rank=s&locked=0`; sBtn.className='usn-sect__title open-s-button'; sBtn.style.marginLeft='40px';
-    const sIcon=document.createElement('span'); sIcon.className='fal fa-yin-yang'; sBtn.appendChild(sIcon); sBtn.append(' Открытые S');
-    const wBtn=document.createElement('a'); wBtn.href=`/user/cards/?name=${encodedUsername}&locked=0&in_list=1`; wBtn.className='usn-sect__title wish-button'; wBtn.style.marginLeft='55px';
-    const wIcon=document.createElement('span'); wIcon.className='fal fa-yin-yang'; wBtn.appendChild(wIcon); wBtn.append(' Желаемое');
-    const cBtn=document.createElement('a'); cBtn.href=`https://${location.hostname}/user/${encodeURIComponent(username)}/cards_created/?moderation=1`; cBtn.className='usn-sect__title created-button'; cBtn.style.marginLeft='55px';
-    const cIcon=document.createElement('span'); cIcon.className='fal fa-yin-yang'; cBtn.appendChild(cIcon); cBtn.append(' На модерации');
-    const rBtn=document.createElement('a'); rBtn.href=`https://${location.hostname}/user/${encodeURIComponent(username)}/cards_replacements/`; rBtn.className='usn-sect__title replacements-button'; rBtn.style.marginLeft='55px';
-    const rIcon=document.createElement('span'); rIcon.className='fal fa-yin-yang'; rBtn.appendChild(rIcon); rBtn.append(' Замены');
-    link.insertAdjacentElement('afterend',rBtn); link.insertAdjacentElement('afterend',cBtn); link.insertAdjacentElement('afterend',wBtn); link.insertAdjacentElement('afterend',sBtn);
+    header.dataset.suiteProfileSource=link.getAttribute('href');
+    if(!modern)link.after(...group.children);
+    else if(link.classList.contains('sk-link'))link.before(group);
+    else link.after(group);
+  }
+
+  function findProfileCollectionLink(){
+    return document.getElementById('sk-cards')?.querySelector('.sk-head > a:is(#sk-collection-title,.sk-link)[href*="/user/cards/"][href*="name="]')
+      || document.querySelector('.usn-sect__header.d-flex.ai-center.c-gap-10.r-gap-10 > a.usn-sect__title[href*="/user/cards/?name="]');
+  }
+
+  function profileButtonsReady(link){
+    const header=link.parentElement;
+    return header.dataset.suiteProfileSource===link.getAttribute('href')
+      && header.getElementsByClassName('suite-profile-link').length===4;
+  }
+
+  function clearProfileHeader(header){
+    header.querySelectorAll(':scope > .suite-profile-links, :scope > .suite-profile-link').forEach(el=>el.remove());
+    header.classList.remove('suite-profile-buttons');
+    delete header.dataset.suiteProfileSource;
   }
 
   function cleanupProfileButtons(){
-    document.querySelectorAll('.open-s-button,.wish-button,.created-button,.replacements-button').forEach(el=>el.remove());
-    document.querySelectorAll('.usn-sect__header.suite-profile-buttons').forEach(el=>el.classList.remove('suite-profile-buttons'));
+    document.querySelectorAll('.suite-profile-buttons').forEach(clearProfileHeader);
   }
 
   // ============================================================

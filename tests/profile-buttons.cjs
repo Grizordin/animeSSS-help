@@ -1,4 +1,4 @@
-// Offline profile controls: mobile/zoomed viewport, desktop preservation and cleanup.
+// Offline profile controls: Sakura collection header and legacy profile layout.
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {chromium}=require('playwright');
 const source=fs.readFileSync(path.join(__dirname,'..','AnimeSSS_help.user.js'),'utf8');
@@ -7,10 +7,81 @@ const css=source.match(/globalStyle\.textContent = `([\s\S]*?)`;/)[1];
 const start=source.indexOf('  function addProfileButtons(){');
 const functions=source.slice(start,source.indexOf('  // ============================================================',start));
 new vm.Script(functions);
+async function checkSakura(page){
+ await page.addStyleTag({content:`
+  #sk-cards {padding:16px;container-type:inline-size}
+  #as-sakura .sk-head {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+  #as-sakura #sk-collection-title {flex:1;min-width:0;font-size:19px;font-weight:700}
+  #as-sakura .sk-link {font-size:14px}
+  @container (max-width:305px){
+   #as-sakura .sk-show .sk-head .sk-link {font-size:0;width:34px}
+  }
+ `});
+ await page.addScriptTag({content:'const cfg={modProfileBtns:true};'+functions});
+ return page.evaluate(()=>{
+  document.body.innerHTML=`
+   <div id="as-sakura">
+    <div class="sk-head"><a class="sk-link" href="/user/Other/watchlist/">Все</a></div>
+    <section class="sk-show" id="sk-cards">
+     <div class="sk-head">
+      <a id="sk-collection-title" href="/user/cards/?name=Test%20%26%20User">Коллекция карт</a>
+      <a class="sk-link" href="/user/cards/?name=Test%20%26%20User">Все карты</a>
+     </div>
+     <div class="sk-stage"><button data-sk-step="1">Дальше</button></div>
+    </section>
+    <a href="#sk-cards" class="wish-button">Карты</a>
+   </div>`;
+  let passed=0;
+  const check=(v,m)=>{if(!v)throw Error(innerWidth+'px: '+m);passed++;};
+  const header=document.querySelector('#sk-cards .sk-head'),title=header.firstElementChild,all=header.lastElementChild;
+  const original=document.body.innerHTML;
+  addProfileButtons();
+  const group=header.querySelector('.suite-profile-links');
+  addProfileButtons();
+  check(group && group===title.nextElementSibling && group.nextElementSibling===all,'stable group between native links');
+  const links=[...group.children],rects=links.map(a=>a.getBoundingClientRect());
+  check(document.querySelectorAll('.suite-profile-link').length===4 && links.length===4,'only four shortcuts in the collection');
+  check(links.map(a=>a.textContent.trim()).join('|')==='Открытые S|Желаемое|На модерации|Замены','shortcut order');
+  const name='Test%20%26%20User';
+  const paths=['/user/cards/?name='+name+'&rank=s&locked=0','/user/cards/?name='+name+'&locked=0&in_list=1',
+   '/user/'+name+'/cards_created/?moderation=1','/user/'+name+'/cards_replacements/'];
+  check(links.every((a,i)=>a.href===location.origin+paths[i]),'profile and filters');
+  const bounds=header.getBoundingClientRect(),left=title.getBoundingClientRect(),right=all.getBoundingClientRect();
+  check(left.right<=right.left && parseFloat(getComputedStyle(all).fontSize)>0,'native links still visible');
+  check(rects.every(r=>r.left>=bounds.left && r.right<=bounds.right && r.bottom<=bounds.bottom),'contained in header');
+  check(links.every(a=>a.scrollWidth<=a.clientWidth+1),'no clipped text');
+  if(bounds.width<=520){
+   check(rects[0].top>=Math.max(left.bottom,right.bottom),'shortcuts below native links');
+   check(rects[0].top===rects[1].top && rects[2].top===rects[3].top && rects[2].top>=rects[0].bottom,'two rows');
+   check(rects[0].left===rects[2].left && rects[1].left===rects[3].left && rects[1].left>rects[0].right,'two columns');
+   check(rects.every(r=>r.height>=44),'phone touch targets');
+  }else{
+   check(rects.every(r=>r.top===rects[0].top),'four shortcuts in a row');
+   if(bounds.width>760)check(left.right<=rects[0].left && right.left>=rects[3].right && left.top<rects[0].bottom && right.bottom>rects[0].top,'desktop placement');
+   else check(rects[0].top>=Math.max(left.bottom,right.bottom),'intermediate width');
+  }
+  links[1].remove();
+  check(!profileButtonsReady(title),'missing link detected');
+  addProfileButtons();
+  check(profileButtonsReady(title) && header.querySelectorAll('.suite-profile-links').length===1,'partial redraw repaired');
+  cleanupProfileButtons();
+  check(document.body.innerHTML===original,'native controls and unrelated links restored');
+  cfg.modProfileBtns=false;addProfileButtons();
+  check(document.body.innerHTML===original,'disabled');
+  cfg.modProfileBtns=true;addProfileButtons();
+  title.href=all.href='/user/cards/?name=Other';
+  addProfileButtons();
+  check(header.querySelector('.replacements-button').pathname==='/user/Other/cards_replacements/','changed profile');
+  cleanupProfileButtons();
+  title.removeAttribute('href');addProfileButtons();
+  check(profileButtonsReady(all) && all.previousElementSibling.classList.contains('suite-profile-links'),'fallback to all cards');
+  return passed;
+ });
+}
 (async()=>{
  const browser=await chromium.launch({headless:true,channel:'msedge'});let passed=0;
  try{
-  for(const [name,width,mobile] of [['desktop',1200,false],['desktop-narrow',390,false],['phone',390,true],['phone-zoomed-out',980,true],['phone-landscape',844,true]]){
+  for(const [name,width,mobile] of [['desktop',1200,false],['desktop-narrow',390,false],['tablet',720,true],['phone-small',320,true],['phone',390,true],['phone-zoomed-out',980,true],['phone-landscape',844,true]]){
    const page=await browser.newPage({viewport:{width,height:800},isMobile:mobile,hasTouch:mobile});
    await page.route('**/*',r=>r.request().isNavigationRequest()?r.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width, initial-scale=1">'}):r.abort());
    await page.goto('https://offline.test/user/Test/');
@@ -56,6 +127,7 @@ new vm.Script(functions);
     const dir=path.join(__dirname,'..','output','profile-buttons');fs.mkdirSync(dir,{recursive:true});
     await page.locator('.profile').screenshot({path:path.join(dir,name+'.png')});
    }
+   passed+=await checkSakura(page);
    await page.close();
   }
   console.log(JSON.stringify({result:'PROFILE_BUTTONS_OK',passed}));
