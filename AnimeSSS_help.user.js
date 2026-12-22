@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AnimeSSS помощник
 // @namespace    http://tampermonkey.net/
-// @version      3.97
+// @version      3.98
 // @description  Комбайн функций для animesss.tv/com
 // @author       BETEP_B_TYMAHE
 // @match        https://animesss.tv/*
@@ -15927,7 +15927,8 @@ function watchTradeLimitsSettings(){
             { s:'Автолут включён',                     icon:'bolt',  title:'Автолут',     cls:'cpt-neon-green' },
             { s:'Автолут выключен',                    icon:'bolt',  title:'Автолут',     cls:'cpt-rose'       },
             { s:'Добавьте аниме в базу',                icon:'info',  title:'База аниме',  cls:'cpt-neon-amber' },
-            { s:'Проверка лимита через профиль',        icon:'check', title:'Лимит',       cls:'cpt-emerald'    },
+            { s:'Карты за просмотр:',                  icon:'check', title:'Лимит',       cls:'cpt-emerald'    },
+            { s:'Не удалось проверить лимит карт',     icon:'warn',  title:'Лимит',       cls:'cpt-neon-amber' },
         ];
 
         function awResolve(text) {
@@ -16732,7 +16733,7 @@ function watchTradeLimitsSettings(){
 
             for (const url of variants) {
                 try {
-                    const response = await fetch(url, { credentials: 'include' });
+                    const response = await fetch(url, { credentials: 'include', cache: 'no-store' });
                     if (!response.ok) continue;
 
                     const text = await response.text();
@@ -16747,42 +16748,60 @@ function watchTradeLimitsSettings(){
 
         function parseCardQuestFromHtml(html) {
             if (!html) return null;
-            const parser = new DOMParser();
-            const doc = parser.parseFromString(html, 'text/html');
-            const text = (doc.body?.innerText || doc.body?.textContent || '').replace(/\s+/g, ' ');
+            // An inert fragment keeps images, videos and scripts in the profile offline.
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            const doc = template.content;
+            const label = /^(?:Получено карточек|Карты) за просмотр аниме/i;
+            const cleanText = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+            const pair = (a, b) => {
+                if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return null;
+                const current = Number(a), limit = Number(b);
+                return Number.isSafeInteger(limit) && limit > 0 && current <= limit ? { current, limit } : null;
+            };
+            const readText = text => {
+                const match = text.match(/^\s*(\d+)\s*(?:из|\/)\s*(\d+)\s*$/i);
+                return match && pair(match[1], match[2]);
+            };
 
-            const around = text.match(/Получено карточек за просмотр аниме[^0-9]{0,80}(\d+)\s+из\s+(\d+)/i);
-            if (around) {
-                return { current: parseInt(around[1], 10), limit: parseInt(around[2], 10) };
+            // Bind both counters to the card quest. The episode row also has an "N из M" counter.
+            const row = doc.querySelector('[data-quest="card"]')
+                || [...doc.querySelectorAll('.daily-quests-list__item:not([data-quest])')]
+                    .find(item => label.test(cleanText(item.querySelector('.daily-quests-list__title') || item)));
+            if (row) {
+                const progress = row.querySelector('.daily-quests-list__progress');
+                const meter = row.querySelector('progress[value][max]');
+                const count = readText(cleanText(progress));
+                const bar = meter && pair(meter.getAttribute('value'), meter.getAttribute('max'));
+                if (count && bar && (count.current !== bar.current || count.limit !== bar.limit)) return null;
+                if (progress || meter) return count || bar;
             }
 
-            const generic = text.match(/Получено карточек за просмотр аниме[\s\S]{0,200}?(\d+)\s+из\s+(\d+)/i);
-            if (generic) {
-                return { current: parseInt(generic[1], 10), limit: parseInt(generic[2], 10) };
-            }
-
-            return null;
+            // Older profiles may render the label and progress as plain text.
+            if (!row && doc.querySelector('.daily-quests-list, [data-quest]')) return null;
+            if (!row) doc.querySelectorAll('script,style,noscript').forEach(node => node.remove());
+            const legacy = cleanText(row || doc).match(/(?:Получено карточек|Карты) за просмотр аниме[\s:–—-]*(\d+)\s*(?:из|\/)\s*(\d+)\b/i);
+            return legacy && pair(legacy[1], legacy[2]);
         }
 
         async function updateCardCounter(forceUpdate = false, source = 'profile') {
             if (!currentUser || profileFetchInProgress || suiteGetAuthPause('autowatch')) return;
-
-            const now = Date.now();
-            const cachedData = await GM_getValue(CARD_COUNT_CACHE_KEY, null);
-            const lastFetch = await GM_getValue(LAST_PROFILE_FETCH_KEY, 0);
-
-            if (!forceUpdate && cachedData && (now - lastFetch < CARD_COUNT_UPDATE_INTERVAL)) {
-                return;
-            }
-
             profileFetchInProgress = true;
+            const event = source === 'offering' ? 'offering_profile' : 'card_profile';
             try {
+                const now = Date.now();
+                if (!forceUpdate) {
+                    const cached = await GM_getValue(CARD_COUNT_CACHE_KEY, null);
+                    const lastAttempt = await GM_getValue(LAST_PROFILE_FETCH_KEY, 0);
+                    // A failed request must not renew the old counter for another half hour.
+                    if (now - cached?.timestamp < CARD_COUNT_UPDATE_INTERVAL || now - lastAttempt < 60000) return;
+                }
                 await GM_setValue(LAST_PROFILE_FETCH_KEY, now);
                 const html = await fetchUserProfileHtml(currentUser);
-                if (source === 'offering' && (offeringRefreshDisposed || !cfg.modAutoLootCards)) return;
+                if (offeringRefreshDisposed || !cfg.modAutoLootCards) return;
                 const quest = parseCardQuestFromHtml(html);
                 if (!quest) {
-                    if (source === 'offering') saveDiagnosticLog('offering_profile_check_failed', { reason:'counter_not_found' });
+                    saveDiagnosticLog(event + '_check_failed', { source, reason:'counter_not_found' });
                     return;
                 }
 
@@ -16801,22 +16820,22 @@ function watchTradeLimitsSettings(){
                 await GM_setValue(CARD_COUNT_CACHE_KEY, payload);
                 await GM_setValue(CARD_COUNT_SYNC_KEY, payload);
 
-                if (!isAtLimit) {
-                    const wasPaused = await GM_getValue(COLLECTION_PAUSED_KEY, false);
-                    if (wasPaused) {
-                        await GM_setValue(COLLECTION_PAUSED_KEY, false);
-                        await GM_deleteValue(PAUSE_DATE_KEY);
+                const resume = !isAtLimit && await GM_getValue(COLLECTION_PAUSED_KEY, false);
+                if (resume) {
+                    await GM_setValue(COLLECTION_PAUSED_KEY, false);
+                    await GM_deleteValue(PAUSE_DATE_KEY);
+                    if (source !== 'manual') {
                         safePush('success', source === 'offering'
                             ? 'После подношения доступны новые карточки. Пауза по лимиту снята.'
                             : 'Профиль подтвердил доступные карточки. Пауза по лимиту снята.');
                     }
                 }
-
                 updateButtonState();
-                if (source === 'offering') saveDiagnosticLog('offering_profile_checked', { current, limit, isAtLimit });
+                if (forceUpdate) saveDiagnosticLog(event + '_checked', { source, current, limit, isAtLimit });
+                if (resume && source === 'manual') await resumeAfterProfileCheck(quest);
                 return quest;
             } catch (e) {
-                if (source === 'offering') saveDiagnosticLog('offering_profile_check_failed', { error:String(e?.message || e) });
+                saveDiagnosticLog(event + '_check_failed', { source, error:String(e?.message || e) });
                 warn('Ошибка обновления счётчика из профиля:', e);
             } finally {
                 profileFetchInProgress = false;
@@ -18874,24 +18893,28 @@ function watchTradeLimitsSettings(){
                 if (offeringRefreshDisposed || !cfg.modAutoLootCards) { decision('disposed_or_disabled'); return; }
                 if (!quest) { decision('profile_unconfirmed'); return; }
                 if (quest.current >= quest.limit) { decision('still_at_limit', quest); return; }
-                const enabled = await GM_getValue(STORAGE_KEY_WATCH, true);
-                if (offeringRefreshDisposed || !cfg.modAutoLootCards || !enabled || !scriptEnabledWatch || !isTabVisible()) {
-                    decision('resume_deferred', { enabled, runtimeEnabled:scriptEnabledWatch, visible:isTabVisible() });
-                    return;
-                }
-                tryAcquireTabLock();
-                if (isThisTabLeader() && !isLoopRunning) {
-                    // Respect the normal interval between card requests and any HTTP 429 pause.
-                    const cooldownRestored = await restoreTimerFromStorage();
-                    if (!cooldownRestored) scheduleNext(RESUME_DELAY_MS);
-                    decision('scheduled', { ...quest, cooldownRestored });
-                } else {
-                    decision(isLoopRunning ? 'cycle_already_running' : 'another_tab_leads', quest);
-                }
+                await resumeAfterProfileCheck(quest, decision);
             } catch (e) {
                 saveDiagnosticLog('offering_profile_check_failed', { error:String(e?.message || e) });
             } finally {
                 offeringRefreshPending = false;
+            }
+        }
+
+        async function resumeAfterProfileCheck(quest, decision = () => {}) {
+            const enabled = await GM_getValue(STORAGE_KEY_WATCH, true);
+            if (offeringRefreshDisposed || !cfg.modAutoLootCards || !enabled || !scriptEnabledWatch || !isTabVisible()) {
+                decision('resume_deferred', { enabled, runtimeEnabled:scriptEnabledWatch, visible:isTabVisible() });
+                return;
+            }
+            tryAcquireTabLock();
+            if (isThisTabLeader() && !isLoopRunning) {
+                // Respect the normal interval between card requests and any HTTP 429 pause.
+                const cooldownRestored = await restoreTimerFromStorage();
+                if (!cooldownRestored) scheduleNext(RESUME_DELAY_MS);
+                decision('scheduled', { ...quest, cooldownRestored });
+            } else {
+                decision(isLoopRunning ? 'cycle_already_running' : 'another_tab_leads', quest);
             }
         }
 
@@ -20129,9 +20152,16 @@ function watchTradeLimitsSettings(){
             panel.querySelector('#aw-active-tab-toggle').addEventListener('click', toggleWatch);
             panel.querySelector('#aw-open-anime-db').addEventListener('click', openAnimeDbModal);
             panel.querySelector('#aw-open-stats').addEventListener('click', openStatsModal);
-            panel.querySelector('#aw-active-tab-profile').addEventListener('click', async () => {
-                await updateCardCounter(true);
-                safePush('info', 'Проверка лимита через профиль выполнена');
+            panel.querySelector('#aw-active-tab-profile').addEventListener('click', async event => {
+                const button = event.currentTarget;
+                button.disabled = true;
+                try {
+                    const quest = await updateCardCounter(true, 'manual');
+                    if (quest) safePush('success', `Карты за просмотр: ${quest.current} из ${quest.limit}. Осталось: ${quest.limit - quest.current}.`);
+                    else safePush('warning', 'Не удалось проверить лимит карт. Повторите проверку позже.');
+                } finally {
+                    button.disabled = false;
+                }
             });
             panel.querySelector('#aw-active-tab-collapse').addEventListener('click', togglePanelCollapsed);
 

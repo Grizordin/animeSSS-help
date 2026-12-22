@@ -83,7 +83,10 @@ function extract(name) {
         const suiteGetVisibleViewport = () => ({ left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight });
         const suiteKeepInViewport = () => {}, suiteResolveFloatingButtonOverlaps = () => {};
         const installPanelDrag = () => {}, toggleWatch = () => {}, openAnimeDbModal = () => {}, openStatsModal = () => {}, togglePanelCollapsed = () => {};
-        const updateCardCounter = async () => {}, safePush = () => {}, warn = () => {};
+        const messages = [], checks = [];
+        let quest = null;
+        const updateCardCounter = async (...args) => { checks.push(args); return quest; };
+        const safePush = (...args) => messages.push(args), warn = () => {};
         const renderPanelLiveState = () => { liveUpdates++; };
         const getKnownDailyLimit = async () => 35, suiteGetAuthPause = () => false;
         const escapeHtml = String, cleanCardNameForPanel = String;
@@ -118,6 +121,14 @@ function extract(name) {
         if (!mobile) check(before.x === 720 && before.y === 110, 'desktop saved coordinates restored');
         else check(before.left >= 7 && before.right <= innerWidth - 7 && before.top >= 7 && before.bottom <= innerHeight - 7, 'offscreen mobile coordinates clamped before display');
         check(document.getElementById('aw-compact-limit').textContent === '12/35', 'daily state prepared before display');
+        const profileButton = document.getElementById('aw-active-tab-profile');
+        profileButton.click(); profileButton.click();
+        await sleep(0);
+        check(checks.length === 1 && checks[0][0] === true && checks[0][1] === 'manual', 'one forced profile request');
+        check(messages[0][0] === 'warning' && !profileButton.disabled, 'a failed check cannot report success');
+        quest = { current: 64, limit: 69 };
+        profileButton.click(); await sleep(0);
+        check(messages[1][0] === 'success' && messages[1][1].includes('64 из 69') && messages[1][1].includes('Осталось: 5'), 'confirmed count and remaining slots');
         releaseReceipts([{ receivedAt: 1, rank: 'e', cardName: 'Fixture card with a very long name '.repeat(8) }]);
         await panelStateUpdatePromise; await sleep(20);
         check(Math.abs(panel.getBoundingClientRect().top - before.top) < 1, 'late last-card row does not move top edge');
