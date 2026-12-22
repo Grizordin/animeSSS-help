@@ -14,7 +14,7 @@ function extract(name){
  }
  throw Error('extract '+name);
 }
-const functions=['parseCardQuestFromHtml','updateCardCounter','queueOfferingProfileCheck','refreshProfileAfterOffering','cleanupOfferingProfileCheck','installSiteNotificationInterceptor','cleanupSiteNotificationInterceptor'].map(extract).join('\n');
+const functions=['parseCardQuestFromHtml','updateCardCounter','queueOfferingProfileCheck','refreshProfileAfterOffering','resumeAfterProfileCheck','cleanupOfferingProfileCheck','installSiteNotificationInterceptor','cleanupSiteNotificationInterceptor'].map(extract).join('\n');
 const setup=String.raw`
 let passed=0;const check=(v,m)=>{if(!v)throw Error(m);passed++;};
 const currentUser='Test',cfg={modAutoLootCards:true};
@@ -55,6 +55,47 @@ function reset(){
 async function runPending(){check(timers.size===1,'one queued timer');const [id,timer]=[...timers][0];timers.delete(id);timer.fn();await flush();await flush();}
 `;
 const tests=String.raw`
+const profile=(used,max)=>'<ul class="daily-quests-list">'+
+ '<li class="daily-quests-list__item" data-quest="episode"><span class="daily-quests-list__progress">1 из 1</span></li>'+
+ '<li class="daily-quests-list__item reward-activated" data-quest="card">'+
+ '<span class="daily-quests-list__title">Карты за просмотр аниме</span>'+
+ '<span class="daily-quests-list__progress">'+used+' из '+max+'</span>'+
+ '<progress class="sk-quest-meter" value="'+used+'" max="'+max+'"></progress>'+
+ '<span class="daily-quests-list__reward">Праздничное ×2</span></li>'+
+ '<li data-quest="other">3 из 50</li></ul>';
+const parse=parseCardQuestFromHtml;
+check(parse(profile(69,69)).current===69 && parse(profile(69,69)).limit===69,'read the card quest, ignore episode and reward');
+check(parse(profile(0,64).replace('Карты за просмотр аниме','Другое название')).current===0,'stable task key and zero progress');
+check(parse(profile(4,51).replace('4 из 51','')).limit===51,'meter fallback');
+check(parse(profile(5,63).replace(/<progress.*?<\/progress>/,'').replace('5 из 63','5&nbsp;/ 63')).current===5,'text alone');
+check(parse(profile(4,51).replace('data-quest="card"','')).limit===51,'title fallback when the task key is missing');
+check(parse(profile(4,51).replace('data-quest="card"','data-quest="other"'))===null,'ignore unrelated quests');
+check(parse(profile(64,70).replace('64 из 70','64 из 64'))===null,'contradictory sources');
+check(!parse(profile(65,64)) && !parse(profile(0,0)),'invalid counters');
+check(!parse('<script>Получено карточек за просмотр аниме 1 из 2</script>'),'ignore script text');
+reset();html=profile(64,70);queueOfferingProfileCheck(message);await runPending();
+check(fetches===1 && storage.get('current')===64 && storage.get('limit')===70,'offering reads actual server values');
+check(!storage.get('paused') && scheduled===1 && storage.get('sync').text==='64 / 70','offering resumes after confirmed increase');
+reset();html=profile(64,64);queueOfferingProfileCheck(message);await runPending();
+check(storage.get('paused') && scheduled===0,'exhausted modern quest stays paused');
+reset();html=profile(64,69);await updateCardCounter(true,'manual');
+check(scheduled===1 && !storage.get('paused') && storage.get('cache').text==='64 / 69','manual recheck wakes a paused timer');
+await updateCardCounter(true,'manual');
+check(scheduled===1 && fetches===2,'manual recheck does not restart a running collector');
+reset();storage.set('enabled',false);html=profile(64,69);await updateCardCounter(true,'manual');
+check(!scheduled && !storage.get('enabled'),'manual stop remains authoritative');
+reset();restored=true;html=profile(63,69);await updateCardCounter(true,'manual');
+check(!scheduled,'manual recheck respects cooldown');
+reset();html=profile(63,69);await Promise.all([updateCardCounter(true,'manual'),updateCardCounter(true,'manual')]);
+check(fetches===1 && scheduled===1,'concurrent checks share the in-flight guard');
+await updateCardCounter(false);
+check(fetches===1,'fresh counter cached');
+reset();html='<p>Профиль закрыт</p>';await updateCardCounter(true,'manual');
+check(storage.get('paused') && storage.get('limit')===30 && !scheduled,'manual failure preserves progress and pause');
+check(logs.some(e=>e.event==='card_profile_check_failed'&&e.data.source==='manual'),'manual failure reported');
+await updateCardCounter(false);check(fetches===1,'failed checks do not produce a reload loop');
+storage.set('last',Date.now()-61000);html=profile(30,36);await updateCardCounter(false);
+check(fetches===2 && !storage.get('paused'),'failed attempt cannot renew a stale cache');
 reset();queueOfferingProfileCheck('Вы нашли небесный камень духа, ваша награда 200 камней духа');
 check(timers.size===0,'ordinary stone reward ignored');
 queueOfferingProfileCheck('Подношение не принято! лимит получения карточек за просмотр');
