@@ -66,7 +66,10 @@ const rc=(id,ownerId)=>({cardId:id,ownerId,receivedAt:Date.now(),dateMsk:'2026-0
  check(b.notices.length===0,'no success notification if storage readback fails');
  check(b.logs.some(r=>r[0]==='process_card_reward_error'),'storage failure logged');
  writeFailure=false;
+ const streakKey=b.ctx.getGmStoreKey('no_card_streak');
+ storage.set(streakKey,{keys:['1_s1_e1','1_s1_e2'],stopped:false});
  await b.ctx.processCardReward({cards:{id:82,owner_id:820,name:'Saved',rank:'b',news_id:1}},'', 'auto');
+ check(!storage.has(streakKey),'a verified card resets the consecutive skip guard');
  check(b.notices.length===1,'success notification after verified save');
  await b.ctx.processCardReward({cards:{id:82,owner_id:820,name:'Saved',rank:'b',news_id:1}},'', 'site');
  check(b.notices.length===1,'duplicate response does not notify again');
