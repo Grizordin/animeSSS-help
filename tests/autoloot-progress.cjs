@@ -113,5 +113,43 @@ const anime = (id = '33', max = 1168) => ({ anime_id: id, s: 1, min_ep: 1, max_e
   check(archive.length === 5, 'reopening does not duplicate archived anime');
   list.db.set('pool', []); list.reads.clear();
   check((await list.ctx.buildAnimeDbListWithProgress()).length === 0 && !list.reads.has('test_card_receipts'), 'empty database does not read receipts');
+  const repair = fixture(), { ctx, db } = repair;
+  Object.assign(ctx, {
+    FINISHED_ANIME_ARCHIVE_KEY:'archive', STORAGE_KEY_WATCH:'enabled', isLoopRunning:false,
+    scriptEnabledWatch:true, stopMainCardCheckLogic:()=>{}, saveDiagnosticLog:()=>{}
+  });
+  vm.runInContext(['setGmStore','findAutoLootSkipRuns','getAutoLootRecoveryRuns','restoreAutoLootSkips'].map(extract).join('\n'),ctx);
+  const skip = (ep, at = ep*20000) => ({skipKey:'11_s1_e'+ep,animeId:'11',season:1,episode:ep,skippedAt:at,reason:'no_card'});
+  const series = Array.from({length:10},(_,i)=>skip(i+1));
+  check(ctx.findAutoLootSkipRuns(series,[{receivedAt:105000}]).length===2,'real card ends the skip window');
+  check(ctx.findAutoLootSkipRuns(series.slice(0,4),[]).length===0,'isolated past skips ignored');
+  const spread = series.slice(0,5).map((r,i)=>({...r,skippedAt:1000000*(i+1)}));
+  check(!ctx.findAutoLootSkipRuns(spread,[]).length,'unrelated skips on different runs are not grouped');
+  check(ctx.findAutoLootSkipRuns(spread,[],{stopped:true,keys:spread.map(r=>r.skipKey)}).length===1,'stopped run can span a reload gap');
+  db.set('pool',[anime('11',12),anime('45',1)]);
+  db.set('archive',structuredClone(db.get('pool')));
+  db.set('test_skipped_episodes',[...series,skip(11,5000000),{...skip(12),reason:'manual'}]);
+  db.set('test_anime_history',[{animeId:'11',episodes:[1]}]);
+  db.set('test_card_receipts',Array.from({length:7},(_,i)=>({watchedAnimeId:'11',watchedEpisode:i<5?2:3,ownerId:i+1,receivedAt:1000+i})));
+  db.set('state',{index:-1});db.set('enabled',true);
+  const original=structuredClone(db);
+  const [batch]=await ctx.getAutoLootRecoveryRuns();
+  check(batch.length===8 && batch[0].episode===3,'keep watched episodes and ones with five receipts');
+  assert.deepEqual(db,original);
+  db.get('test_skipped_episodes')[2].skippedAt+=1;
+  check(!await ctx.restoreAutoLootSkips(batch) && db.get('enabled'),'preview cannot erase a changed record');
+  db.get('test_skipped_episodes')[2].skippedAt-=1;
+  ctx.isLoopRunning=true;
+  check(!await ctx.restoreAutoLootSkips(batch),'do not race an active request');
+  ctx.isLoopRunning=false;
+  check(await ctx.restoreAutoLootSkips(batch),'confirmed batch restored');
+  check(!db.get('enabled') && !ctx.scriptEnabledWatch,'manual start required after restoring');
+  check(db.get('test_last_skip_recovery').skipped.length===8,'backup written');
+  check(db.get('archive').length===1 && db.get('archive')[0].anime_id==='45','unrelated archive intact');
+  check(db.get('test_skipped_episodes').map(r=>r.episode).join(',')==='1,2,11,12','unrelated, manual and completed skips intact');
+  for(const k of ['pool','test_anime_history','test_card_receipts'])assert.deepEqual(db.get(k),original.get(k));
+  const resumed=await ctx.updateSmartTarget();
+  check(resumed.index===0 && resumed.ep_offset===2 && resumed.cards_collected===2,'resume on a partial episode with original copies');
+  check(!await ctx.restoreAutoLootSkips(batch),'cannot double-restore the same window');
   console.log(JSON.stringify({ result: 'AUTOLOOT_PROGRESS_OK', passed, exhaustedSeries: 1168, legacyReceipts: 3000 }));
 })().catch(error => { console.error(error); process.exitCode = 1; });

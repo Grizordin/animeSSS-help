@@ -11,7 +11,7 @@ function extract(name){
  throw Error('extract '+name);
 }
 const funcs=['autoLootRateLimitError','readAutoLootRateLimit','checkAutoLootRateLimit','pauseAutoLootForRateLimit',
- 'confirmAutoLootRateLimitRecovery','fetchData','scheduleNext','restoreTimerFromStorage','mainCardCheckLogic',
+ 'confirmAutoLootRateLimitRecovery','fetchData','scheduleNext','restoreTimerFromStorage','mainCardCheckLogic','registerAutoLootSkip','toggleWatch',
  'saveDiagnosticLog','installStorageListener','removeStorageListener','getPanelCountdown','handleCardError',
  'collectWatchSnowStone','getGmStoreKey','diagnosticSecretId','diagnosticTruncate','diagnosticSanitize',
  'diagnosticSanitizeBody','diagnosticParseResponse','watchRewardsActive','readWatchGundamState','isWatchGundamClickable',
@@ -93,6 +93,8 @@ function runtime(storage=new Map(),domain='animesss.tv',tabStorage=new Map()){
  const getMoscowTimeString=()=>'',readTabLock=()=>null,suiteGetAuthPause=()=>false,suiteIsAuthenticationError=()=>false;
  const startTabLockHeartbeat=()=>{},stopTabLockHeartbeat=()=>{},removeTabLockIfMine=()=>{},suiteTelemetryPersistPending=async()=>{};
  const log=()=>{},warn=()=>{},error=()=>{},updateButtonState=()=>{},renderPanelLiveState=()=>{};
+ let skipGuardStopped=false;
+ const stopNotices=[],showMessageModal=(...args)=>stopNotices.push(args);
  const safePush=(...args)=>snowNotices.push(args);
  const stopMainCardCheckLogic=()=>{nextRunAt=0;isLoopRunning=false;};
  const isTabVisible=()=>visible,isThisTabLeader=()=>leader,tryAcquireTabLock=()=>leader,claimTabLock=()=>leader,isLockStale=()=>false;
@@ -100,7 +102,7 @@ function runtime(storage=new Map(),domain='animesss.tv',tabStorage=new Map()){
  const updateCardCounter=async()=>{},setDailyProgress=async()=>{},getMsUntilMskMidnight=()=>3600000;
  const state={index:0,ep_offset:2,failed_attempts:1,cards_collected:3};
  const pool=[{anime_id:1,min_ep:1,s:1,t_id:1,t_title:'T'}];
- const buildOrderedPool=async()=>pool,updateSmartTarget=async()=>state,getEpOrder=async()=>[1,2,3];
+ const order=[1,2,3],buildOrderedPool=async()=>pool,updateSmartTarget=async()=>state,getEpOrder=async()=>order;
  const isCurrentServerDayConfirmed=async()=>false,confirmCurrentServerDay=async()=>{},ensureDailyKodikWarmup=async()=>{};
  const processCardReward=async()=>{processed++;},saveRequestLog=async()=>{};
  const saveSkippedEpisode=async data=>skippedEpisodes.push(data);
@@ -175,6 +177,27 @@ async function main(){
  check(empty.run("notices[1][2]==='Переходим к следующей серии' && notices[1][3]==='Карта не выпала за 2 попытки.'"),'threshold uses attempt count before reset');
  check(empty.run('state.failed_attempts===0 && skippedEpisodes.length===1'),'threshold still skips and resets');
  check(empty.run("notices.every(n=>n[4]==='cpt-neon-blue')"),'empty result stays informational blue');
+ const guarded=runtime();
+ guarded.run("state.failed_attempts=0;state.ep_offset=0;order.push(4,5,6)");
+ for(let i=1;i<=10;i++){
+  guarded.run("now+=20000;replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({reason:'no'})))");
+  await guarded.run('mainCardCheckLogic()');
+  check(guarded.run('skippedEpisodes.length')===Math.floor(i/2),'only a full series of attempts counts as one skip');
+  check(guarded.run('scriptEnabledWatch')===(i<10),'only five consecutive skipped episodes stop the collector');
+ }
+ check(guarded.storage.get('enabled')===false && guarded.run('nextRunAt')===0,'no retry timer or automatic restart');
+ check(guarded.run("stopNotices.length===1 && stopNotices[0][1].includes('Проверьте') && stopNotices[0][1].includes('вручную')"),'visible manual restart warning');
+ const reloaded=runtime(guarded.storage);
+ await reloaded.run('mainCardCheckLogic()');
+ check(reloaded.run('requests.length===0 && !scriptEnabledWatch'),'reload cannot restart the stopped loop');
+ check(reloaded.run("getPanelCountdown().compact.includes('5 серий') && getPanelCountdown().full.includes('вручную')"),'remember the reason even when the panel is collapsed');
+ await reloaded.run('toggleWatch()');
+ check(reloaded.storage.get('enabled')===true && !reloaded.storage.has('test_Test_no_card_streak'),'manual start resets the streak');
+ const split=runtime();
+ for(let i=1;i<=4;i++)await split.run('registerAutoLootSkip("1_s1_e'+i+'")');
+ const skipTab=runtime(split.storage);
+ check(!(await skipTab.run('registerAutoLootSkip("1_s1_e4")')),'duplicate skip cannot trigger early');
+ check(await skipTab.run('registerAutoLootSkip("2_s1_e1")'),'streak survives tab changes and anime boundaries');
  const custom=runtime();custom.storage.set('maxFailures',5);custom.run('state.failed_attempts=4');
  custom.run("replies.push(new Response('{}'),new Response('{}'),new Response(JSON.stringify({reason:'no'})))");await custom.run('mainCardCheckLogic()');
  check(custom.run("notices[0][3]==='Карта не выпала за 5 попыток.'"),'custom attempt threshold appears in notice');

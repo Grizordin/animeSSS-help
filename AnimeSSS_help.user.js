@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AnimeSSS помощник
 // @namespace    http://tampermonkey.net/
-// @version      3.98
+// @version      3.99
 // @description  Комбайн функций для animesss.tv/com
 // @author       BETEP_B_TYMAHE
 // @match        https://animesss.tv/*
@@ -15820,6 +15820,7 @@ function watchTradeLimitsSettings(){
         // STATE
         // =========================================================
         let scriptEnabledWatch = true;
+        let skipGuardStopped = false;
         let pauseOnLimitEnabled = true;
         let checkNewCardTimeoutId = null;
         let isLoopRunning = false;
@@ -16471,6 +16472,28 @@ function watchTradeLimitsSettings(){
         async function isEpisodeSkipped(skipKey) {
             const skipped = await getGmStore('skipped_episodes');
             return skipped.some(row => String(row?.skipKey) === String(skipKey));
+        }
+
+        // Count excluded episodes, not individual requests. This survives reloads and tab changes.
+        async function registerAutoLootSkip(skipKey) {
+            const key = getGmStoreKey('no_card_streak');
+            const previous = await GM_getValue(key, null);
+            const keys = [...new Set([...(previous?.keys || []), skipKey])].slice(-5);
+            const stopped = keys.length === 5;
+            await GM_setValue(key, { keys, stopped });
+            if (!stopped) return false;
+
+            scriptEnabledWatch = false;
+            skipGuardStopped = true;
+            await GM_setValue(STORAGE_KEY_WATCH, false);
+            stopMainCardCheckLogic();
+            saveDiagnosticLog('autoloot_stopped_after_skips', { count: keys.length, skipKey });
+            void showMessageModal('Автолут остановлен',
+                '<b>Пропущено 5 серий подряд без карты.</b><br><br>' +
+                'Проверьте, выдаёт ли сайт карты, не исчерпан ли дневной лимит и всё ли в порядке с базой аниме.<br><br>' +
+                'Если серии пропущены по ошибке, откройте «База аниме» → «Вернуть пропуски». ' +
+                'После проверки включите автолут вручную.');
+            return true;
         }
 
         async function saveSkippedEpisode(data) {
@@ -17339,9 +17362,9 @@ function watchTradeLimitsSettings(){
             return { pool, history, skipped, order, keys, legacy, signature };
         }
 
-        async function buildAutolootProgressSnapshot(inputs = null) {
+        async function buildAutolootProgressSnapshot(inputs = null, receipts = null) {
             inputs = inputs || await readAutolootProgressInputs();
-            const receipts = await getAllReceipts(inputs);
+            receipts = receipts || await getAllReceipts(inputs);
             const receiptCounts = new Map(), watched = new Map(), skippedByAnime = new Map(), skippedKeys = new Set();
             let work = 0;
             const yieldWork = async () => {
@@ -18322,6 +18345,9 @@ function watchTradeLimitsSettings(){
 
                 // Save the real server payload before progression work can fail.
                 if (!await saveCardReceipt(receipt)) return;
+                const streakKey = getGmStoreKey('no_card_streak');
+                const streak = await GM_getValue(streakKey, null);
+                if (streak && !streak.stopped) await GM_deleteValue(streakKey);
                 let state = await GM_getValue(SMART_PROGRESSION_KEY, null);
                 if (state && state.index !== -1) {
                     const pool = await buildOrderedPool();
@@ -18460,6 +18486,7 @@ function watchTradeLimitsSettings(){
                 }
 
                 scriptEnabledWatch = await GM_getValue(STORAGE_KEY_WATCH, true);
+                if (!scriptEnabledWatch) skipGuardStopped = !!(await GM_getValue(getGmStoreKey('no_card_streak'), null))?.stopped;
                 pauseOnLimitEnabled = await GM_getValue(PAUSE_ON_LIMIT_ENABLED_KEY, true);
 
                 if (!cfg.modAutoLootCards || !window.__suiteAutoLootCardsInstalled || !scriptEnabledWatch) {
@@ -18682,6 +18709,7 @@ function watchTradeLimitsSettings(){
                         });
 
                         await GM_setValue(SMART_PROGRESSION_KEY, state);
+                        if (episodeSkipped && await registerAutoLootSkip(skipKey)) return;
                         await updateSmartTarget();
                         handleCardError(data.reason, 'auto', { episodeSkipped, failedAttemptNumber });
                         scheduleNext(NO_CARD_RETRY_DELAY_MS);
@@ -19081,7 +19109,7 @@ function watchTradeLimitsSettings(){
             });
         }
 
-        async function showConfirmModal(title, message) {
+        async function showConfirmModal(title, message, confirmText = 'Удалить') {
             const modal = createSimpleModal(
                 'aw-confirm-modal',
                 title,
@@ -19089,7 +19117,7 @@ function watchTradeLimitsSettings(){
                     <div class="aw-form-sub">${message}</div>
                     <div class="aw-modal-actions">
                         <button class="aw-cancel-btn" id="aw-confirm-no" type="button">Отмена</button>
-                        <button class="aw-confirm-btn danger" id="aw-confirm-yes" type="button">Удалить</button>
+                        <button class="aw-confirm-btn danger" id="aw-confirm-yes" type="button">${escapeHtml(confirmText)}</button>
                     </div>
                 `,
                 '380px'
@@ -19244,6 +19272,134 @@ function watchTradeLimitsSettings(){
             return true;
         }
 
+        // A long run of "no" is only a candidate. Never clear a skip without a preview and confirmation.
+        function findAutoLootSkipRuns(skipped, receipts, guard) {
+            const drops = receipts.map(rc => Number(rc?.receivedAt)).filter(Number.isFinite).sort((a,b) => a-b);
+            const rows = skipped.filter(row => row?.reason === 'no_card' && Number.isSafeInteger(row.skippedAt)
+                && row.skippedAt > 0 && row.skipKey === `${row.animeId}_s${row.season || 1}_e${row.episode}`)
+                .sort((a,b) => a.skippedAt-b.skippedAt);
+            const stoppedKeys = new Set(guard?.stopped ? guard.keys : []);
+            const runs = [];
+            let drop = 0, run = [];
+            for (const row of rows) {
+                const prev = run[run.length - 1];
+                while (drop < drops.length && drops[drop] <= row.skippedAt) drop++;
+                const sameStop = stoppedKeys.has(row.skipKey) && stoppedKeys.has(prev?.skipKey);
+                if (prev && (drops[drop - 1] > prev.skippedAt || (!sameStop && row.skippedAt - prev.skippedAt > 5 * 60000))) {
+                    if (run.length >= 5) runs.push(run);
+                    run = [];
+                }
+                run.push(row);
+            }
+            if (run.length >= 5) runs.push(run);
+            return runs.reverse();
+        }
+
+        async function getAutoLootRecoveryRuns() {
+            const inputs = await readAutolootProgressInputs();
+            const receipts = await getAllReceipts(inputs);
+            const guard = await GM_getValue(getGmStoreKey('no_card_streak'), null);
+            const runs = findAutoLootSkipRuns(inputs.skipped, receipts, guard);
+            if (!runs.length) return [];
+            const snapshot = await buildAutolootProgressSnapshot(inputs, receipts);
+            return runs.map(run => run.filter(row => {
+                const id = String(row.animeId), ep = Number(row.episode);
+                const watched = snapshot.watched.get(id);
+                return !watched?.has(ep) && !watched?.has(String(ep))
+                    && (snapshot.receiptCounts.get(id)?.get(ep) || 0) < RECEIPTS_PER_EP_COMPLETE;
+            })).filter(run => run.length);
+        }
+
+        async function restoreAutoLootSkips(run) {
+            // Re-read the data on confirmation. A different tab may have earned cards since the preview.
+            const ids = new Set(run.map(row => row.skipKey + ':' + row.skippedAt));
+            const matches = row => ids.has(row?.skipKey + ':' + row?.skippedAt) && row.reason === 'no_card';
+            const current = await getAutoLootRecoveryRuns();
+            if (!current.some(rows => rows.length === ids.size && rows.every(matches))) return false;
+            if (isLoopRunning) return false;
+            await GM_setValue(STORAGE_KEY_WATCH, false);
+            scriptEnabledWatch = false;
+            stopMainCardCheckLogic();
+
+            const skipped = await getGmStore('skipped_episodes');
+            const removed = skipped.filter(matches);
+            if (removed.length !== ids.size) return false;
+            const affected = new Set(removed.map(row => `${row.animeId}_s${row.season || 1}`));
+            const archive = await GM_getValue(FINISHED_ANIME_ARCHIVE_KEY, []);
+            const affectedTitle = entry => affected.has(`${entry.anime_id}_s${entry.s || 1}`);
+            const backupKey = getGmStoreKey('last_skip_recovery');
+            const backup = { at: Date.now(), skipped: removed, archive: archive.filter(affectedTitle),
+                target: await GM_getValue(SMART_PROGRESSION_KEY, null) };
+            await GM_setValue(backupKey, backup);
+            if ((await GM_getValue(backupKey, null))?.skipped?.length !== removed.length) throw Error('skip_backup_failed');
+            // The target is a cursor. Actual cards, watch history, episode order and daily limits stay intact.
+            await GM_setValue(SMART_PROGRESSION_KEY, null);
+            if (backup.archive.length) await GM_setValue(FINISHED_ANIME_ARCHIVE_KEY, archive.filter(entry => !affectedTitle(entry)));
+            await setGmStore('skipped_episodes', skipped.filter(row => !matches(row)));
+            updateSmartTarget.exhaustedSignature = null;
+            saveDiagnosticLog('autoloot_skips_restored', { episodes: removed.length, titles: affected.size });
+            return true;
+        }
+
+        async function openAutoLootSkipRecovery() {
+            const modal = createSimpleModal('aw-skip-recovery', 'Вернуть пропуски',
+                '<div class="aw-empty">Проверяю историю пропусков…</div>', '530px');
+            const body = modal.querySelector('.aw-modal-body');
+            try {
+                const runs = await getAutoLootRecoveryRuns();
+                if (!modal.isConnected) return;
+                if (!runs.length) {
+                    body.textContent = 'Нет пропусков для возврата. Поиск учитывает группы от 5 серий подряд без карт.';
+                    return;
+                }
+                const db = await getAnimeDb();
+                const names = new Map(db.map(item => [`${item.anime_id}_s${item.s || 1}`, item.title]));
+                body.innerHTML = '<div class="aw-form-sub">Выберите период. Вернутся только серии, пропущенные после пустых ответов сайта. Карты и история просмотров сохранятся. Автолут остановится до ручного запуска.</div>';
+                for (const run of runs) {
+                    const counts = new Map();
+                    for (const row of run) {
+                        const key = `${row.animeId}_s${row.season || 1}`;
+                        counts.set(key, (counts.get(key) || 0) + 1);
+                    }
+                    const start = getMoscowTimeString(new Date(run[0].skippedAt));
+                    const end = getMoscowTimeString(new Date(run[run.length - 1].skippedAt));
+                    const block = document.createElement('div');
+                    block.className = 'aw-form-sub';
+                    block.style.marginTop = '14px';
+                    const list = [...counts].map(([key, count]) =>
+                        `<div>${escapeHtml(names.get(key) || key + ' (нет в базе)')} — ${count}</div>`).join('');
+                    block.innerHTML = `<b>${start} — ${end} МСК</b>
+                        <details style="margin:7px 0 10px"><summary style="cursor:pointer">Серий: ${run.length} · Аниме: ${counts.size}</summary>${list}</details>
+                        <button type="button" class="aw-action-btn">Вернуть серии (${run.length})</button>`;
+                    block.querySelector('button').addEventListener('click', async () => {
+                        const ok = await showConfirmModal('Вернуть пропущенные серии?',
+                            `Серий: ${run.length}. Аниме: ${counts.size}.<br>${start} — ${end} МСК.<br><br>Перед возвратом сохранится резервная копия отметок. Автолут останется выключенным.`,
+                            'Вернуть');
+                        if (!ok || !modal.isConnected) return;
+                        modal.querySelectorAll('button').forEach(btn => { btn.disabled = true; });
+                        try {
+                            const restored = await restoreAutoLootSkips(run);
+                            modal.remove();
+                            if (!restored) {
+                                await showMessageModal('Возврат отложен', 'Данные изменились или идёт запрос карты. Откройте список пропусков заново.');
+                                return;
+                            }
+                            await openAnimeDbModal();
+                            await showMessageModal('Пропуски сняты', `Возвращено серий: ${run.length}. Проверьте базу и включите автолут вручную.`);
+                        } catch (err) {
+                            modal.remove();
+                            warn('Ошибка возврата пропусков', err);
+                            await showMessageModal('Возврат не завершён', 'Проверьте базу и свободное место в хранилище Tampermonkey.');
+                        }
+                    });
+                    body.append(block);
+                }
+            } catch (err) {
+                warn('Ошибка чтения пропусков', err);
+                body.textContent = 'Не удалось прочитать историю. Закройте окно и повторите проверку.';
+            }
+        }
+
         async function openAnimeDbModal() {
             removeAnimeDbModal();
             const modal = createSimpleModal(ANIME_DB_MODAL_ID, 'База аниме',
@@ -19289,6 +19445,7 @@ function watchTradeLimitsSettings(){
                     <div class="aw-actions-top">
                         <button class="aw-action-btn" id="aw-add-current-anime-btn" type="button">Добавить текущее аниме</button>
                         <button class="aw-action-btn secondary" id="aw-refresh-anime-db-btn" type="button">Обновить</button>
+                        <button class="aw-action-btn secondary" id="aw-recover-skips" type="button">Вернуть пропуски</button>
                     </div>
 
                     <div class="aw-list" id="aw-anime-db-list">
@@ -19324,6 +19481,7 @@ function watchTradeLimitsSettings(){
                     </div>
                 `;
 
+            modal.querySelector('#aw-recover-skips')?.addEventListener('click', () => void openAutoLootSkipRecovery());
             modal.querySelector('#aw-refresh-anime-db-btn')?.addEventListener('click', async () => {
                 modal.remove();
                 await openAnimeDbModal();
@@ -19405,6 +19563,9 @@ function watchTradeLimitsSettings(){
             if (suiteGetAuthPause('autowatch')) {
                 compact = 'нужен вход';
                 full = 'Войдите на сайт и перезагрузите страницу';
+            } else if (!scriptEnabledWatch && skipGuardStopped) {
+                compact = '⚠ 5 серий';
+                full = 'После проверки включите автолут вручную';
             }
             return { compact, full };
         }
@@ -19439,7 +19600,7 @@ function watchTradeLimitsSettings(){
             if(btn.dataset.active !== String(active)) btn.dataset.active = String(active);
 
             if (!scriptEnabledWatch) {
-                setPanelText(info, 'Модуль выключен');
+                setPanelText(info, skipGuardStopped ? '5 серий без карт. Проверьте выдачу, лимит и базу.' : 'Модуль выключен');
             } else if (!visible) {
                 setPanelText(info, 'Вкладка скрыта');
             } else if (!leader) {
@@ -19546,6 +19707,10 @@ function watchTradeLimitsSettings(){
 
         async function toggleWatch() {
             scriptEnabledWatch = !(await GM_getValue(STORAGE_KEY_WATCH, true));
+            if (scriptEnabledWatch) {
+                await GM_deleteValue(getGmStoreKey('no_card_streak'));
+                skipGuardStopped = false;
+            }
             await GM_setValue(STORAGE_KEY_WATCH, scriptEnabledWatch);
 
             if (scriptEnabledWatch) {
@@ -20366,6 +20531,7 @@ function watchTradeLimitsSettings(){
             scriptEnabledWatch = await GM_getValue(STORAGE_KEY_WATCH, true);
             pauseOnLimitEnabled = await GM_getValue(PAUSE_ON_LIMIT_ENABLED_KEY, true);
 
+            skipGuardStopped = !scriptEnabledWatch && !!(await GM_getValue(getGmStoreKey('no_card_streak'), null))?.stopped;
             if (await GM_getValue(MAX_FAILED_ATTEMPTS_KEY, null) === null) {
                 await GM_setValue(MAX_FAILED_ATTEMPTS_KEY, 2);
             }
@@ -20462,6 +20628,7 @@ function watchTradeLimitsSettings(){
             try { document.getElementById(ANIME_DB_MODAL_ID)?.remove(); } catch (e) {}
             try { document.getElementById(MANUAL_MAX_EP_MODAL_ID)?.remove(); } catch (e) {}
             try { document.getElementById(STATS_MODAL_ID)?.remove(); } catch (e) {}
+            try { document.getElementById('aw-skip-recovery')?.remove(); } catch (e) {}
 
             window.__suiteAutoLootCardsInstalled = false;
         };
